@@ -243,7 +243,7 @@ function finished(p: Project, ok: boolean) {
     p.blueprint.status = "failed";
     p.blueprint.error = logTail(p.id) || "The generator stopped without saying why.";
   }
-  void sendRun(dir, "generate", p.blueprint.status === "ready" ? "ok" : p.blueprint.status);
+  void sendRun(dir, "generate", p.blueprint.status === "ready" ? "ok" : p.blueprint.status, p.blueprint.startedAt);
 }
 
 /**
@@ -609,7 +609,7 @@ function updated(p: Project) {
       }
     })() || "The update stopped without saying why.";
   }
-  void sendRun(projectDir(p.id), "update", u.status === "done" ? "ok" : "failed");
+  void sendRun(projectDir(p.id), "update", u.status === "done" ? "ok" : "failed", u.startedAt);
 }
 
 /** An agent's turn the blueprint follows: what it did and why (its transcript), and where it found the blueprint wrong. */

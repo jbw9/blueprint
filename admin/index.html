@@ -312,12 +312,19 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
     }).join("") + "</div>";
   }
 
+  function textList(rows) {
+    return '<div class="list">' + rows.map(function (r) {
+      return "<div><span>" + esc(r.what) + "</span><span>" + esc(r.when) + "</span></div>";
+    }).join("") + "</div>";
+  }
+
   // Each step counted on its own since launch, so a step can outgrow the one before (an install without a visit to blpr.dev).
   function funnel(d) {
     return [
       { step: "Visited blpr.dev", n: d.visitors },
       { step: "Copied the install", n: d.copied },
       { step: "Installed", n: d.installs },
+      { step: "Opened the app", n: d.users.ever },
       { step: "Signed in to credit", n: d.credit ? d.credit.people.accounts : null },
       { step: "Made a blueprint", n: d.machines }
     ].filter(function (r) { return r.n != null; });
@@ -334,7 +341,7 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
     return '<div class="scroll"><table><thead><tr><th>When</th><th>Status</th><th>Where</th><th>IP</th><th>Network</th><th>System</th><th>Version</th></tr></thead><tbody>' +
       rows.map(function (i) {
         return '<tr><td title="' + esc(new Date(i.at).toLocaleString()) + '">' + when(i.at) + "</td>" +
-          '<td><span class="tag ' + (i.ok ? "ok" : "bad") + '">' + (i.ok ? "worked" : "failed") + "</span></td>" +
+          '<td><span class="tag ' + (i.ok ? "ok" : "bad") + '">' + (i.ok ? "worked" : "failed") + "</span>" + (i.ours ? ' <span class="tag">ours</span>' : "") + "</td>" +
           "<td>" + esc([i.city, i.region, i.country].filter(Boolean).join(", ") || "—") + "</td><td>" + esc(i.ip || "—") + "</td><td>" + esc(i.org || "—") + "</td>" +
           "<td>" + esc(system(i.os, i.arch)) + "</td><td>" + esc(i.version || "—") + "</td></tr>";
       }).join("") + "</tbody></table></div>";
@@ -438,7 +445,7 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
       }).join("") + "</tbody></table></div>";
   }
 
-  var SECTIONS = [["overview", "Overview"], ["web", "Website"], ["installs", "Installs"], ["app", "App"], ["cost", "Cost"], ["generator", "Generator"], ["feedback", "Feedback"]];
+  var SECTIONS = [["overview", "Overview"], ["web", "Website"], ["installs", "Installs"], ["use", "App"], ["cost", "Cost"], ["generator", "Generator"], ["feedback", "Feedback"]];
 
   function section(id, eyebrow, title, lede, body) {
     return '<section id="' + id + '"><p class="eyebrow">' + eyebrow + "</p><h2>" + title + "</h2>" + (lede ? '<p class="lede">' + lede + "</p>" : "") + '<div class="body">' + body + "</div></section>";
@@ -471,11 +478,18 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
       { what: "Our machines", n: lo.machines },
       { what: "Our blueprints since launch", n: lo.runs }
     ].concat(c ? [{ what: "Our GitHub accounts", n: c.team_accounts }] : []);
+    var seen = [
+      { what: "Visited blpr.dev", at: lo.last_seen.visit },
+      { what: "Ran the install", at: lo.last_seen.install },
+      { what: "Had the app open", at: lo.last_seen.app },
+      { what: "Made a blueprint", at: lo.last_seen.run }
+    ].map(function (r) { return { what: r.what, when: r.at ? when(r.at) : "never" }; });
     return section("overview", "Overview", "At a glance", "",
       '<dl class="tiles">' +
       tile("Unique visitors", n(d.visitors), n(d.visits) + " visits · " + n(d.views) + " page views") +
       tile("Copied install", n(d.copied), pct(d.copied, d.visitors) + " of visitors") +
       tile("Installs", n(d.installs), n(d.installers) + " IPs · " + n(d.installs_failed) + " failed") +
+      tile("Using it", n(d.users.ever), n(d.users.active_7) + " active in the last 7 days · " + n(d.users.today) + " today") +
       tile("Signed in", c ? n(c.people.accounts) : "—", c ? n(c.people.active_7) + " active in the last 7 days" : "") +
       tile("Blueprints", n(d.blueprints), n(d.machines) + " machines · " + n(d.updates) + " updates") +
       tile("Credit spend", c ? usd(c.people.tab_usd + c.people.gen_usd) : "—", c ? big(c.people.tab_tokens + c.people.gen_tokens) + " tokens" : "") +
@@ -483,6 +497,7 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
       '<div class="grid3">' +
       card("Funnel", list(funnel(d), "step", "n") + '<p class="note">Each step counted on its own.</p>') +
       card("Not counted", list(out, "what", "n") + '<p class="note">CI and us, left out of every number above.</p>') +
+      card("Last seen from us", textList(seen) + '<p class="note">Ours are kept apart, not lost: this is how to tell a visit, install or run of your own arrived.</p>') +
       card("Visitors per day", bars(d.daily, "visitors", "copied", ["visitors", "copied the install"], true), n(d.visitors)) +
       "</div>");
   }
@@ -513,7 +528,7 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
     var os = d.install_os.map(function (o) { return { os: system.apply(null, o.os.split(" ")), installs: o.installs }; });
     return section("installs", "Installs", "The one-line install",
       "Each run of <code>curl -fsSL https://blpr.dev/install.sh | sh</code> that reached its end, as install.sh reports it, placed by its IP. " +
-      n(lo.installs_ci) + " run by CI and " + n(lo.installs_ours) + " from our networks are left out.",
+      n(lo.installs_ci) + " run by CI and " + n(lo.installs_ours) + " from our networks are left out of the counts; ours are still listed below, tagged.",
       '<dl class="tiles">' +
       tile("Installs", n(d.installs), "that worked") +
       tile("Installers", n(d.installers), "different IPs, of installs that kept one") +
@@ -529,17 +544,22 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
 
   function appSection(d) {
     var fresh = d.blueprints + d.blueprints_failed;
-    return section("app", "App", "Blueprints made",
-      "What the app reports from people's machines: each new blueprint, and each update after it. Cost is at list price, whoever paid: Blueprint credit or the person's own Claude.",
+    var u = d.users;
+    // Not id "app": that is the page itself, so the nav link would go to the top.
+    return section("use", "App", "Who uses it",
+      "What the app reports from people's machines: that it is open, whichever Claude it uses, and each new blueprint and update they make. A machine is one install. Cost is at list price, whoever paid: Blueprint credit or the person's own Claude.",
       '<dl class="tiles">' +
+      tile("Machines in use", n(u.ever), "opened the app or made a blueprint") +
+      tile("Active this week", n(u.active_7), n(u.on_credit) + " on Blueprint credit · " + n(u.own_claude) + " on their own Claude Code") +
       tile("Machines", n(d.machines), "that made a blueprint") +
       tile("New blueprints", n(d.blueprints), pct(d.blueprints_failed, fresh) + " of " + n(fresh) + " failed") +
       tile("Updates", n(d.updates), "to blueprints already made") +
       tile("Their cost", usd(d.blueprints_usd), "at list price") +
       "</dl>" +
       '<div class="grid3">' +
+      card("Machines active per day", bars(d.daily, "active", null, ["machines"]), n(u.ever)) +
       card("New blueprints per day", bars(d.daily, "runs_ok", "runs_failed", ["finished", "failed"]), n(fresh)) +
-      card("App versions", list(d.apps, "version", "machines"), "machines, by their last run") +
+      card("App versions", list(d.apps, "version", "machines"), "machines, by their last sign of use") +
       "</div>");
   }
 
@@ -605,7 +625,7 @@ select.status { height: 24px; padding: 0 4px; border: 1px solid var(--strong); b
       "</tbody></table></div>" +
 
       '<h3 class="sub">Accounts</h3>' +
-      '<p class="lede">People first, then ours. Cost and tokens are lifetime, at list price. Blueprints count those made on a machine signed in to the account, on Blueprint credit or the person\'s own Claude Code. This week is the share of each allowance used now: Claude Code\'s 5-hour session, its week, and maps\' week.</p>' +
+      '<p class="lede">People first, then ours. Cost and tokens are lifetime, at list price. Blueprints count those made on a machine signed in to the account, on Blueprint credit or the person\'s own Claude Code. Days active and Last used count any sign of use: Claude called on the credit, the app open on one of its machines, or a blueprint made. This week is the share of each allowance used now: Claude Code\'s 5-hour session, its week, and maps\' week.</p>' +
       '<div class="scroll"><table><thead><tr><th>GitHub</th><th>Joined</th><th>Access</th><th class="num">Machines</th><th class="num">Claude Code</th><th class="num">Maps</th><th class="num">Total</th><th class="num">Tokens</th><th class="num">Calls</th><th class="num">Blueprints</th><th class="num">Updates</th><th class="num">Failed</th><th class="num">Repos</th><th>This week</th><th class="num">Days active</th><th class="num">Out of shape</th><th>Last used</th><th>Note</th></tr></thead><tbody>' +
       (c.accounts.length ? c.accounts.map(function (a) {
         var access = a.blocked ? "blocked" : a.uncapped ? "uncapped" : a.allowed ? "allowed" : cfg.enabled ? "open" : "waiting";

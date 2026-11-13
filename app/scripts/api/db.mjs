@@ -1,8 +1,10 @@
 // The one DynamoDB table every route here keeps its state in (TABLE): pk/sk strings, `ttl` for what expires.
 //   install / <at>#<rand>        one run of install.sh, with its IP and where that is, and whether CI ran it
 //   visit#<day> / <visitor>      one browser's views on blpr.dev that day
+//   active#<day> / <install id>  one machine's day with the app open, whichever Claude it uses
 //   teamip / <network>           a network the admin dashboard was opened from: its installs and machines are ours (admin.mjs)
 //   run / <at>#<id>              one finished run, without its report; runbody#<id> / body holds that
+//   runkey#<install> / <key>     a run already recorded, so the app reporting it twice counts once (30 days)
 //   feedback / <at>#<id>         one bug report or feedback from the app; feedbackimg#<id> / <n> its pictures
 //   admin / pw                   the dashboard password, as scrypt salt:hash
 //   credit / config              the credit's settings (credit.mjs)

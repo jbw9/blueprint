@@ -16,12 +16,12 @@ const stored = (k: string) => {
 /**
  * Counts a visit for the admin dashboard: one anonymous id per browser,
  * where it came from, and the country and region its IP is in (geojs.io,
- * looked up once a day). A browser that has opened the dashboard is ours
- * and is not counted. Renders nothing.
+ * looked up once a day). A browser that has opened the dashboard is ours:
+ * it says so, and the dashboard keeps its visits apart instead of counting
+ * them. Renders nothing.
  */
 export function LandingVisit() {
   useEffect(() => {
-    if (stored("bp-team")) return;
     const keep = (k: string, v: string) => {
       try {
         localStorage.setItem(k, v);
@@ -62,6 +62,7 @@ export function LandingVisit() {
           source: q.get("utm_source") ?? q.get("ref"),
           medium: q.get("utm_medium"),
           campaign: q.get("utm_campaign"),
+          team: !!stored("bp-team"),
         }),
         keepalive: true,
       }).catch(() => {}),
@@ -73,11 +74,11 @@ export function LandingVisit() {
 /** Marks this browser's visit today as one that copied the install command. */
 export function copiedInstall() {
   const vid = stored("bp-visitor");
-  if (!vid || stored("bp-team")) return;
+  if (!vid) return;
   void fetch(`${API_URL}/rpc/bp_track_visit`, {
     method: "POST",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ vid, copied: true }),
+    body: JSON.stringify({ vid, copied: true, team: !!stored("bp-team") }),
     keepalive: true,
   }).catch(() => {});
 }
