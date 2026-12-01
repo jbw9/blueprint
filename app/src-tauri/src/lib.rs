@@ -99,6 +99,7 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             attention_count,
+            sleep_now,
             pty::pty_spawn,
             pty::pty_write,
             pty::pty_resize,
@@ -189,6 +190,24 @@ fn open_main(app: &tauri::AppHandle) -> tauri::Result<()> {
 fn attention_count(app: tauri::AppHandle, n: i64) {
     if let Some(w) = app.get_webview_window("main") {
         let _ = w.set_badge_count(if n == 0 { None } else { Some(n) });
+    }
+}
+
+/// Puts the computer to sleep, for Sleep when done (lib/client/sleep-when-done.ts).
+#[tauri::command]
+fn sleep_now() -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    let ok = std::process::Command::new("pmset").arg("sleepnow").status().map(|s| s.success());
+    #[cfg(target_os = "linux")]
+    let ok = std::process::Command::new("systemctl").arg("suspend").status().map(|s| s.success());
+    #[cfg(windows)]
+    let ok: std::io::Result<bool> = Ok(unsafe { windows_sys::Win32::System::Power::SetSuspendState(false as _, false as _, false as _) } as u8 != 0);
+    #[cfg(not(any(target_os = "macos", target_os = "linux", windows)))]
+    let ok: std::io::Result<bool> = Ok(false);
+    match ok {
+        Ok(true) => Ok(()),
+        Ok(false) => Err("the system would not sleep".into()),
+        Err(e) => Err(e.to_string()),
     }
 }
 
