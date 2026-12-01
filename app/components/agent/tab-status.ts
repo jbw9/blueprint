@@ -6,17 +6,19 @@ import { chime, unlockAudio } from "@/components/agent/status-dot";
 import type { Tab } from "@/components/agent/workspace-tab";
 import { tabStatus } from "@/lib/agent/context";
 import { reportStatus, type Status } from "@/lib/client/open-projects";
+import { reportAgents } from "@/lib/client/sleep-when-done";
 
 /**
  * What the agents in the tabs are doing, told to everything outside the
  * workspace that shows it: the review queue, the open projects' dots, the
- * Dock's badge and the chime.
+ * Dock's badge, the chime and Sleep when done.
  */
 export function useTabStatus(tabs: Tab[], desktop: boolean) {
   // A review waits for Claude to be idle before it is typed (lib/agent/context.ts sendBatch).
   useEffect(() => {
     for (const t of tabs) if (t.pty !== undefined) tabStatus(t.pty, t.live ? t.status : undefined);
     reportStatus(tabs);
+    reportAgents(tabs);
   }, [tabs]);
 
   // The Dock icon's badge (src-tauri/src/lib.rs attention_count).
