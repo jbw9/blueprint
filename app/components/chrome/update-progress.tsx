@@ -193,6 +193,9 @@ function Progress({ v }: { v: UpdateView }) {
   );
 }
 
+/** How long a finished update stays in view. */
+const RECENT = 2 * 60_000;
+
 /**
  * The update at a glance, and the list behind it on a click. `place`: in the
  * title bar it opens down; at the right of the status bar, up.
@@ -214,7 +217,16 @@ export function UpdatePill({ place }: { place: "title" | "status" }) {
     };
   }, [open]);
 
-  if (!v) return null;
+  // A finished update is news for a while, then the pill steps aside; nothing to report shows nothing.
+  const [now, setNow] = useState(() => Date.now());
+  const until = v?.phase === "done" && v.finishedAt ? Date.parse(v.finishedAt) + RECENT : 0;
+  useEffect(() => {
+    if (!until) return;
+    const t = setTimeout(() => setNow(Date.now()), Math.max(0, until - Date.now()));
+    return () => clearTimeout(t);
+  }, [until]);
+
+  if (!v || (v.phase === "idle" && !v.paused) || (v.phase === "done" && until <= now)) return null;
   const n = v.rows.length;
   const landed = v.rows.filter(done).length;
   const failed = v.rows.filter((r) => r.state === "failed").length;
