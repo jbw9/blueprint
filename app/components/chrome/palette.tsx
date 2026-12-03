@@ -340,7 +340,8 @@ export function Palette() {
       : mode === "docs" ? docs
       : mode === "code" ? code.all
       : actionsOnly ? actions
-      : q ? [...levels, ...docs, ...actions]
+      // Files too, so a file found by name (an .env) needs no second palette; symbols stay with Cmd+K.
+      : q ? [...levels, ...docs, ...actions, ...code.all.filter((it) => it.kind === "file")]
       : levels;
     return pool
       // A hint or a body counts only as a plain substring: scattered letters
