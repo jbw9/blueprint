@@ -203,7 +203,8 @@ function zoom(by: number | null) {
 /** What Claude Code shows in place of a plan (src-tauri/src/claude.rs, HIDE). */
 const OPEN_PLAN = "▸ Open plan";
 /** `[Image #4]`, or a path with an extension and an optional `:line`, as agents print them. */
-const FILE_REF = /\[Image #\d+\]|((?:~\/|\.{0,2}\/)?(?:[\w.@+-]+\/)*[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10})(?::(\d+))?(?::\d+)?/g;
+// A dotfile (.env, .env.local) has no extension to know it by, so it is its own case; it never ends on a dot, which is the sentence's.
+const FILE_REF = /\[Image #\d+\]|((?:~\/|\.{0,2}\/)?(?:[\w.@+-]+\/)*(?:\.[\w@+-]+(?:\.[\w@+-]+)*|[\w@+-][\w.@+-]*\.[A-Za-z0-9]{1,10}))(?::(\d+))?(?::\d+)?/g;
 
 export function Shell({
   startClaude = false,
