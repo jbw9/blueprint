@@ -14,6 +14,13 @@ import { join } from "node:path";
 import { api } from "@/lib/server/api";
 import { sourcePath } from "@/scripts/generate/inventory";
 
+/**
+ * Whether this server is Blueprint on an SSH host (scripts/remote/blueprintd.ts sets the token). There the
+ * credit is never offered: the host's code goes only to the host's own Claude, as its owner set it up.
+ */
+export const onRemoteHost = () => !!process.env.BLUEPRINT_REMOTE_TOKEN;
+const REMOTE_REASON = "On an SSH host, Blueprint uses the host's own Claude Code.";
+
 /** Blueprint's GitHub OAuth app, which signs in by device code: its id is public, and it has no secret here. */
 const GITHUB_CLIENT_ID = "Ov23li6hsQHhIxCkRrDT";
 
@@ -155,6 +162,7 @@ async function refresh(): Promise<Access | null> {
 
 /** Signing in, first half: GitHub's code for the reader to enter at its address. */
 export async function startSignIn(): Promise<{ code: string; url: string; interval: number } | { reason: string }> {
+  if (onRemoteHost()) return { reason: REMOTE_REASON };
   if (!GITHUB_CLIENT_ID) return { reason: "Blueprint credit's sign-in isn't set up yet." };
   if (!deviceId()) return { reason: "This machine has no id to keep the credit to." };
   const r = await fetch("https://github.com/login/device/code", {
@@ -274,6 +282,7 @@ async function promoOn() {
 }
 
 async function askStatus(): Promise<CreditStatus> {
+  if (onRemoteHost()) return { available: false, on: false, fallback: true, promo: false, login: null, reason: REMOTE_REASON };
   const [token, promo] = await Promise.all([accessToken(), promoOn()]);
   // Read after the token, which clears a session the proxy no longer knows.
   const { on = false, fallback = true, session, login } = await saved();
@@ -330,6 +339,7 @@ export interface CreditShort {
 }
 
 export function creditShort(root: string): CreditShort | null {
+  if (onRemoteHost()) return null;
   if (!state.ready || !state.origin || !state.secretNow) return null;
   const m = state.maps;
   if (m?.limit == null) return null;
@@ -348,6 +358,7 @@ export function creditShort(root: string): CreditShort | null {
  * for (the status bar asks as the app opens), so starting a run waits on nothing.
  */
 export function creditEnv(root?: string): Record<string, string> {
+  if (onRemoteHost()) return {};
   if (!state.ready || !state.origin || !state.secretNow) return {};
   if (root && creditShort(root)) return {};
   const m = state.maps;

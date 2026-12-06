@@ -53,7 +53,7 @@ const client = new BedrockRuntimeClient({ region: process.env.AWS_REGION || "us-
  * machine's token. Called with fetch, not the SDK, which speaks HTTP/2 and the proxy does not; the
  * reply is Bedrock's own event stream, read here frame by frame.
  */
-const CREDIT = process.env.SLOP_BEDROCK_URL;
+const CREDIT = process.env.BLUEPRINT_REMOTE_TOKEN ? undefined : process.env.SLOP_BEDROCK_URL;
 async function* viaCredit(model: string, body: string): AsyncIterable<StreamEvent> {
   const res = await fetch(`${CREDIT}/model/${encodeURIComponent(model)}/invoke-with-response-stream`, {
     method: "POST",

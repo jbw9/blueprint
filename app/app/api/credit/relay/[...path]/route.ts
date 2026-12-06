@@ -1,6 +1,6 @@
 import { timingSafeEqual } from "node:crypto";
 import { api } from "@/lib/server/api";
-import { accessToken, dropAccess, relaySecret } from "@/lib/server/credit";
+import { accessToken, dropAccess, onRemoteHost, relaySecret } from "@/lib/server/credit";
 
 /**
  * Calls on Blueprint credit, passed to the proxy under the signed-in account's access token, which
@@ -10,6 +10,7 @@ import { accessToken, dropAccess, relaySecret } from "@/lib/server/credit";
  * relaySecret), so the credit works through Blueprint and nowhere else.
  */
 export async function POST(request: Request) {
+  if (onRemoteHost()) return Response.json({ message: "Blueprint credit is off on SSH hosts." }, { status: 403, headers: { "x-amzn-errortype": "AccessDeniedException" } });
   const given = Buffer.from((request.headers.get("authorization") ?? "").replace(/^Bearer\s+/i, ""));
   const want = Buffer.from(await relaySecret());
   if (given.length !== want.length || !timingSafeEqual(given, want))
