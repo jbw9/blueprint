@@ -71,7 +71,7 @@ export default async function Home({
       <div className="flex h-full flex-col">
         <Titlebar bare />
         {host ? <HostConnecting host={host} /> : <NoProject blueprints={listBlueprints()} />}
-        <SettingsDialog />
+        <SettingsDialog host={host} />
         <ProjectsDialog />
         <CreditShortDialog />
         <MenuBar />
@@ -123,7 +123,7 @@ export default async function Home({
         <Suspense>
           <Palette />
         </Suspense>
-        <SettingsDialog />
+        <SettingsDialog host={host} />
         {STATIC_BLUEPRINT ? null : <Dictation />}
         {STATIC_BLUEPRINT ? null : <Copied />}
         <ProjectsDialog />

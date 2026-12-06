@@ -160,7 +160,8 @@ function SectionList({ names, section, onPick }: { names: readonly Section[]; se
   );
 }
 
-export function SettingsDialog() {
+/** `host`: the SSH host of the project open, where the credit and usage reports are always off. */
+export function SettingsDialog({ host }: { host?: string }) {
   const [open, setOpen] = useState(false);
   const [section, setSection] = useState<Section>("Appearance");
   // What is on screen is what is saved: there is no draft to keep in step.
@@ -232,7 +233,13 @@ export function SettingsDialog() {
             {desktop ? (
               <>
                 <Group title="Interface" shown={section}>
-                  <BlueprintCredit />
+                  {host ? (
+                    <Field group stack label="Blueprint credit">
+                      <OffOnHost host={host} what="Claude there is always the host's own Claude Code." />
+                    </Field>
+                  ) : (
+                    <BlueprintCredit />
+                  )}
                   <Field stack label="Claude Code">
                     <input
                       value={draft.claudePath}
@@ -371,7 +378,7 @@ export function SettingsDialog() {
                     <Version />
                   </Field>
                   <Field group label="Usage reports">
-                    <RunReports />
+                    {host ? <OffOnHost host={host} what="Nothing is ever sent from there." /> : <RunReports />}
                   </Field>
                 </Group>
               </>
@@ -522,6 +529,15 @@ function BlueprintCredit() {
         </>
       )}
     </Field>
+  );
+}
+
+/** A setting that cannot be on for a project on an SSH host (lib/server/host.ts), in place of its switch. */
+function OffOnHost({ host, what }: { host: string; what: string }) {
+  return (
+    <p className="max-w-[480px] text-[13px] leading-[1.5] text-muted-slate">
+      Off for projects on <span className="font-mono text-ink">{host}</span>. {what} Open a project on this computer to change it.
+    </p>
   );
 }
 

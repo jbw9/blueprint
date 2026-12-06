@@ -72,7 +72,7 @@ export function StatusBar() {
       <span className="min-w-0 flex-1" />
       <BlueprintUpdates key={name} p={project} lost={lost} root={RUN.root} local={local} />
       {STATIC_BLUEPRINT ? null : <UpdateReady />}
-      {STATIC_BLUEPRINT ? null : <CreditLeft />}
+      {STATIC_BLUEPRINT || blueprints.some((m) => m.id === name && m.host) ? null : <CreditLeft />}
     </footer>
   );
 }
