@@ -409,7 +409,7 @@ mod claude_tests {
         // No preview tools run in a test, so no `--mcp-config` names them: the port is called directly.
         let script = format!(
             r#"#!/bin/sh
-echo "stand-in bedrock=$CLAUDE_CODE_USE_BEDROCK credit=${{ANTHROPIC_AUTH_TOKEN:-none}} hooks=$(printf '%s' "$*" | grep -c UserPromptSubmit)"
+echo "stand-in bedrock=$CLAUDE_CODE_USE_BEDROCK credit=${{ANTHROPIC_AUTH_TOKEN:-none}} quiet=$CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC hooks=$(printf '%s' "$*" | grep -c UserPromptSubmit)"
 curl -s -m 5 -o /dev/null http://127.0.0.1:{}/
 sleep 2
 "#,
@@ -445,7 +445,7 @@ sleep 2
         remote.call("remove", json!({ "paths": [fake] })).unwrap();
         tab.end();
         close();
-        assert!(out.contains("stand-in bedrock=1 credit=none hooks=1"), "{out}");
+        assert!(out.contains("stand-in bedrock=1 credit=none quiet=1 hooks=1"), "{out}");
         assert!(reached, "the host's Claude never reached the preview tools: {out}");
         assert!(live, "the launcher marks the tab live while Claude runs");
     }

@@ -989,6 +989,8 @@ pub fn host_tab(at: &HostTab, launch: Option<&Launch>, resume: Option<&str>, out
     if let Some(launch) = launch {
         let mcp = at.mcp.and_then(|p| crate::mcp::config_at(tab, p));
         env.extend(claude_env(launch, mcp).into_iter().map(|(k, v)| (k.to_string(), v)));
+        // Nothing leaves an SSH host but what Claude needs to answer, as the generator there runs it.
+        env.push(("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(), "1".into()));
     }
     let file = |suffix: &str, text: String| HostFile { path: format!("{}{suffix}", at.queue), text, mode: None };
     let mut files: Vec<HostFile> = outline.map(str::trim).filter(|t| !t.is_empty()).map(|t| file(".blueprint", format!("{t}\n"))).into_iter().collect();
