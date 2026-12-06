@@ -12,13 +12,9 @@ import { join } from "node:path";
  */
 
 import { api } from "@/lib/server/api";
+import { onRemoteHost } from "@/lib/server/host";
 import { sourcePath } from "@/scripts/generate/inventory";
 
-/**
- * Whether this server is Blueprint on an SSH host (scripts/remote/blueprintd.ts sets the token). There the
- * credit is never offered: the host's code goes only to the host's own Claude, as its owner set it up.
- */
-export const onRemoteHost = () => !!process.env.BLUEPRINT_REMOTE_TOKEN;
 const REMOTE_REASON = "On an SSH host, Blueprint uses the host's own Claude Code.";
 
 /** Blueprint's GitHub OAuth app, which signs in by device code: its id is public, and it has no secret here. */

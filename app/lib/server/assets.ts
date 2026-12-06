@@ -12,6 +12,7 @@
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
+import { onRemoteHost } from "@/lib/server/host";
 import { VAULT } from "@/lib/server/vault";
 
 const DIR = join(VAULT, "cache", "images");
@@ -37,6 +38,7 @@ function check(raw: string): URL {
 
 export async function remoteImage(raw: string): Promise<{ body: Buffer; type: string }> {
   const url = check(raw);
+  if (onRemoteHost()) throw new NotAnImage("not fetched on an ssh host");
   const key = createHash("sha256").update(url.href).digest("hex");
   const body = join(DIR, key);
   const meta = join(DIR, `${key}.json`);

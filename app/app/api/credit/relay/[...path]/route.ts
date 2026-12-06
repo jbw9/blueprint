@@ -1,6 +1,7 @@
 import { timingSafeEqual } from "node:crypto";
 import { api } from "@/lib/server/api";
-import { accessToken, dropAccess, onRemoteHost, relaySecret } from "@/lib/server/credit";
+import { accessToken, dropAccess, relaySecret } from "@/lib/server/credit";
+import { onRemoteHost } from "@/lib/server/host";
 
 /**
  * Calls on Blueprint credit, passed to the proxy under the signed-in account's access token, which

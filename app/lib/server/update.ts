@@ -1,6 +1,7 @@
 import { spawn } from "node:child_process";
 import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
+import { onRemoteHost } from "@/lib/server/host";
 
 /**
  * The installed app updating itself. Its server runs from `<app data>/server` (src-tauri/src/server.rs);
@@ -31,7 +32,7 @@ const state = ((globalThis as { __blueprintUpdate?: { at: number; running: boole
 
 /** Looks for a newer release, at most every 6 hours; `now` (the backend refused this version) within a minute. */
 export function checkUpdate(now = false) {
-  if (!VERSION || state.running || Date.now() - state.at < (now ? 60_000 : 6 * 3600_000)) return;
+  if (!VERSION || onRemoteHost() || state.running || Date.now() - state.at < (now ? 60_000 : 6 * 3600_000)) return;
   state.at = Date.now();
   state.running = true;
   const p = spawn(process.execPath, [join(SERVER, "scripts", "update.mjs"), ...MANIFESTS], { stdio: ["ignore", "ignore", "inherit"], windowsHide: true });

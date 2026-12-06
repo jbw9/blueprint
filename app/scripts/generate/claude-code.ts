@@ -296,6 +296,8 @@ async function claude(args: string[], prompt: string, stage: string, effort?: st
         // blueprint tools spent its turns looking up ids in the live blueprint, not answering.
         for (const k of Object.keys(env)) if ((k.startsWith("CLAUDE_CODE_") && !PROVIDER_ENV.test(k)) || /^SLOP_(MCP_URL|CLAUDE_MCP|CLAUDE_SETTINGS|CLAUDE_SYSTEM|CONTEXT)$/.test(k)) delete env[k];
         env.MAX_THINKING_TOKENS = effort ? "16000" : "0";
+        // On an SSH host only the model calls leave: no telemetry, error reports or update checks of Claude Code's own.
+        if (process.env.BLUEPRINT_REMOTE_TOKEN) env.CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC = "1";
         const p = spawn(process.env.SLOP_CLAUDE || "claude", ["-p", ...format, "--setting-sources", "", ...settingsFile(), "--strict-mcp-config", ...flags], { cwd: cwd(), env, windowsHide: true }) as ChildProcessWithoutNullStreams;
         let stdout = "", stderr = "";
         if (log) {
