@@ -73,7 +73,7 @@ export async function GET(request: Request) {
     const all = changes();
     const next = all[all.findIndex((c) => c.id === entry.id) + 1];
     const nextFile = next && join(dir, "snapshots", `${next.id}.json`);
-    const after = nextFile && existsSync(nextFile) ? apply(JSON.parse(readFileSync(nextFile, "utf8")).blueprint, readOverlay(open.name)).file : open.file;
+    const after = nextFile && existsSync(/*turbopackIgnore: true*/ nextFile) ? apply(JSON.parse(readFileSync(/*turbopackIgnore: true*/ nextFile, "utf8")).blueprint, readOverlay(open.name)).file : open.file;
     const before = apply(snap.blueprint, readOverlay(open.name)).file;
     const diff = turnDiff({ ...before, RUN: { ...before.RUN, root } }, { ...after, RUN: { ...after.RUN, root } }, snap.files);
     return Response.json({ ...diff, review: { kind: "turn", base: "", head: "", from: entry.at, to: entry.at, title: entry.prompt } satisfies Review });

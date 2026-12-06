@@ -144,9 +144,9 @@ export async function readImage(root: RepoRoot, file: string): Promise<{ body: B
   if (!type) throw new Refused("not an image");
   const real = await contain(root, file);
   if (!real) throw new Refused("outside repo");
-  const s = await stat(real);
+  const s = await stat(/*turbopackIgnore: true*/ real);
   if (!s.isFile() || s.size > 20 << 20) throw new Refused("not a file");
-  return { body: await readFile(real), type };
+  return { body: await readFile(/*turbopackIgnore: true*/ real), type };
 }
 
 /**
@@ -156,9 +156,9 @@ export async function readImage(root: RepoRoot, file: string): Promise<{ body: B
 export const readSlice: ReadSlice = async (req, fixture, root) => {
   const real = await contain(root, req.file);
   if (!real) throw new Refused("outside repo");
-  if (!(await stat(real)).isFile()) throw new Refused("not a file");
+  if (!(await stat(/*turbopackIgnore: true*/ real)).isFile()) throw new Refused("not a file");
 
-  const lines = (await readFile(real, "utf8")).split(/\r?\n/);
+  const lines = (await readFile(/*turbopackIgnore: true*/ real, "utf8")).split(/\r?\n/);
   const start = Math.max(1, req.start);
   const end = Math.min(lines.length, Math.max(start, req.end));
   const code = lines.slice(start - 1, end).join("\n");
@@ -201,11 +201,11 @@ function quoteHolds(fixture: string, disk: string): boolean {
 export const writeSlice: WriteSlice = async (req, root) => {
   const real = await contain(root, req.file);
   if (!real) return { ok: false, diff: "", refused: "outside repo" };
-  if (!(await stat(real)).isFile()) {
+  if (!(await stat(/*turbopackIgnore: true*/ real)).isFile()) {
     return { ok: false, diff: "", refused: "not a file" };
   }
 
-  const text = await readFile(real, "utf8");
+  const text = await readFile(/*turbopackIgnore: true*/ real, "utf8");
   const eol = text.includes("\r\n") ? "\r\n" : "\n";
   const lines = text.split(/\r?\n/);
   if (req.start < 1 || req.end > lines.length || req.end < req.start) {
@@ -276,7 +276,7 @@ export async function restoreFiles(
   for (const f of files) {
     if (f.before === f.after) continue;
     let at = await contain(root, f.path);
-    const now = at ? await readFile(at, "utf8").catch(() => null) : null;
+    const now = at ? await readFile(/*turbopackIgnore: true*/ at, "utf8").catch(() => null) : null;
     if (!at) {
       // Missing: checked by its folder, which must still exist inside the checkout.
       const dir = await contain(root, dirname(f.path));
@@ -284,7 +284,7 @@ export async function restoreFiles(
         refused.push(f.path);
         continue;
       }
-      at = join(dir, basename(f.path));
+      at = join(/*turbopackIgnore: true*/ dir, basename(f.path));
     }
     if (now !== f.after) conflicts.push(f.path);
     else placed.push({ abs: at, before: f.before });

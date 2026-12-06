@@ -8,9 +8,17 @@ import { NextResponse, type NextRequest } from "next/server";
  */
 const LOCAL = new Set(["localhost", "127.0.0.1", "[::1]"]);
 
+/**
+ * On an SSH host (scripts/remote/blueprintd.ts) the server is reached through a tunnel any program
+ * of that host's users could also open, so every call there carries the token it was paired with.
+ */
+const TOKEN = process.env.BLUEPRINT_REMOTE_TOKEN;
+
 export function proxy(request: NextRequest) {
   const host = (request.headers.get("host") ?? "").replace(/:\d+$/, "").toLowerCase();
-  return LOCAL.has(host) ? NextResponse.next() : new NextResponse("Not this host.", { status: 421 });
+  if (!LOCAL.has(host)) return new NextResponse("Not this host.", { status: 421 });
+  if (TOKEN && request.headers.get("x-blueprint-token") !== TOKEN) return new NextResponse("Not paired.", { status: 401 });
+  return NextResponse.next();
 }
 
 export const config = { matcher: "/((?!api/credit/relay|_next/static|_next/image).*)" };

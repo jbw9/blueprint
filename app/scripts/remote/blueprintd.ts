@@ -1,0 +1,286 @@
+/**
+ * Blueprint's server on an SSH host (src-tauri/src/ssh.rs installs and starts it). It runs the app's
+ * own Next server for the host's projects, and holds their terminals: each a pty that outlives the
+ * connection, so a dropped tunnel loses nothing and the tab reattaches with its scrollback.
+ *
+ * Everything it starts gets the user's login environment, as their own terminal on the host would,
+ * so their Claude Code, its login and its provider (Bedrock included) are the ones that run.
+ *
+ * Wire, on the pty port: frames of [kind u8][length u32 BE][payload], kind 1 JSON, 2 raw bytes. A
+ * connection's first frame is JSON with the token and an `op`: `spawn`, `attach` or `call`.
+ */
+import { spawn, spawnSync } from "node:child_process";
+import { randomBytes } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { createRequire } from "node:module";
+import { createServer, type Server, type Socket } from "node:net";
+import { homedir } from "node:os";
+import { dirname, join } from "node:path";
+
+const HERE = dirname(process.argv[1]);
+const RUN = join(HERE, "..", "run");
+const VERSION = readFileSync(join(HERE, "VERSION"), "utf8").trim();
+const SCROLLBACK = 512 * 1024;
+
+type IPty = {
+  pid: number;
+  onData(f: (d: string) => void): void;
+  onExit(f: (e: { exitCode: number }) => void): void;
+  write(d: string): void;
+  resize(c: number, r: number): void;
+  kill(sig?: string): void;
+};
+const pty: { spawn(file: string, args: string[], o: object): IPty } = createRequire(join(HERE, "package.json"))("@homebridge/node-pty-prebuilt-multiarch");
+
+/** The user's login shell's environment, read once: what a terminal they open on this host has. */
+export function loginEnv(): Record<string, string> {
+  const shell = process.env.SHELL || "/bin/sh";
+  const fence = `__blueprint_${randomBytes(4).toString("hex")}__`;
+  const out = spawnSync(shell, ["-ilc", `printf '${fence}'; env -0; printf '${fence}'`], {
+    encoding: "utf8",
+    stdio: ["ignore", "pipe", "ignore"],
+    timeout: 15_000,
+  });
+  const body = (out.stdout ?? "").split(fence)[1];
+  if (!body) return { ...process.env } as Record<string, string>;
+  const env: Record<string, string> = {};
+  for (const pair of body.split("\0")) {
+    const at = pair.indexOf("=");
+    if (at > 0) env[pair.slice(0, at)] = pair.slice(at + 1);
+  }
+  for (const k of ["SHLVL", "_", "PWD", "OLDPWD"]) delete env[k];
+  return env;
+}
+
+const LOGIN = loginEnv();
+
+function frame(kind: 1 | 2, payload: Buffer | string): Buffer {
+  const body = typeof payload === "string" ? Buffer.from(payload) : payload;
+  const head = Buffer.alloc(5);
+  head.writeUInt8(kind, 0);
+  head.writeUInt32BE(body.length, 1);
+  return Buffer.concat([head, body]);
+}
+
+const json = (v: unknown) => frame(1, JSON.stringify(v));
+
+/** Frames out of a socket's byte stream, however it splits them. */
+function frames(socket: Socket, on: (kind: number, body: Buffer) => void) {
+  let held = Buffer.alloc(0);
+  socket.on("data", (chunk: Buffer) => {
+    held = Buffer.concat([held, chunk]);
+    while (held.length >= 5) {
+      const length = held.readUInt32BE(1);
+      if (held.length < 5 + length) break;
+      on(held.readUInt8(0), held.subarray(5, 5 + length));
+      held = held.subarray(5 + length);
+    }
+  });
+}
+
+type Term = { pty: IPty; scrollback: Buffer[]; size: number; watchers: Set<Socket>; exit?: number };
+const terms = new Map<string, Term>();
+
+function remember(t: Term, data: Buffer) {
+  t.scrollback.push(data);
+  t.size += data.length;
+  while (t.size > SCROLLBACK && t.scrollback.length > 1) t.size -= t.scrollback.shift()!.length;
+}
+
+function startTerm(req: { argv?: string[]; env?: Record<string, string>; cwd?: string; cols?: number; rows?: number }): string {
+  const env: Record<string, string> = { ...LOGIN, ...(req.env ?? {}) };
+  if (env.BLUEPRINT_BIN) env.PATH = `${env.BLUEPRINT_BIN}:${LOGIN.PATH ?? "/usr/bin:/bin"}`;
+  const shell = LOGIN.SHELL || process.env.SHELL || "/bin/sh";
+  const [file, ...args] = req.argv?.length ? req.argv : [shell, "-l"];
+  const cwd = req.cwd && existsSync(req.cwd) ? req.cwd : homedir();
+  const p = pty.spawn(file, args, { name: "xterm-256color", cols: Math.max(1, req.cols ?? 80), rows: Math.max(1, req.rows ?? 24), cwd, env });
+  const id = randomBytes(8).toString("hex");
+  const t: Term = { pty: p, scrollback: [], size: 0, watchers: new Set() };
+  terms.set(id, t);
+  p.onData((d) => {
+    const data = Buffer.from(d, "utf8");
+    remember(t, data);
+    for (const w of t.watchers) w.write(frame(2, data));
+  });
+  p.onExit(({ exitCode }) => {
+    t.exit = exitCode;
+    for (const w of t.watchers) w.end(json({ exit: exitCode }));
+    terms.delete(id);
+  });
+  return id;
+}
+
+function watch(id: string, socket: Socket) {
+  const t = terms.get(id);
+  if (!t) {
+    socket.end(json({ error: "This terminal ended while Blueprint was away." }));
+    return;
+  }
+  socket.write(json({ id }));
+  if (t.size) socket.write(frame(2, Buffer.concat(t.scrollback)));
+  t.watchers.add(socket);
+  socket.on("close", () => t.watchers.delete(socket));
+  frames(socket, (kind, body) => {
+    if (kind === 2) return t.pty.write(body.toString("utf8"));
+    const m = JSON.parse(body.toString("utf8"));
+    if (m.resize) t.pty.resize(Math.max(1, m.resize[0]), Math.max(1, m.resize[1]));
+    if (m.kill) {
+      try {
+        process.kill(-t.pty.pid, "SIGHUP");
+      } catch {
+        t.pty.kill("SIGHUP");
+      }
+    }
+  });
+}
+
+/** One-shot requests from the app: a tab's state files, and short commands in the login env. */
+const calls: Record<string, (a: Record<string, unknown>) => unknown> = {
+  hello: () => ({ version: VERSION, home: homedir(), shell: LOGIN.SHELL ?? null, run: RUN }),
+  snapshot: ({ queue }) => {
+    const q = String(queue);
+    const dir = dirname(q);
+    const name = q.slice(dir.length + 1);
+    const out: Record<string, string> = {};
+    if (!existsSync(dir)) return out;
+    for (const f of readdirSync(dir)) {
+      if (f !== name && !f.startsWith(`${name}.`)) continue;
+      try {
+        out[f.slice(name.length)] = readFileSync(join(dir, f), "utf8");
+      } catch {}
+    }
+    return out;
+  },
+  remove: ({ paths }) => {
+    for (const p of paths as string[]) rmSync(p, { force: true });
+    return null;
+  },
+  forget: ({ queue }) => {
+    const q = String(queue);
+    const dir = dirname(q);
+    const name = q.slice(dir.length + 1);
+    if (existsSync(dir)) for (const f of readdirSync(dir)) if (f === name || f.startsWith(`${name}.`)) rmSync(join(dir, f), { force: true });
+    return null;
+  },
+  write: ({ path, text, append, mode, atomic }) => {
+    const p = String(path);
+    mkdirSync(dirname(p), { recursive: true });
+    if (append) appendFileSync(p, String(text));
+    else if (atomic) {
+      writeFileSync(`${p}.part`, String(text));
+      renameSync(`${p}.part`, p);
+    } else writeFileSync(p, String(text));
+    if (typeof mode === "number") chmodSync(p, mode);
+    return null;
+  },
+  read: ({ path }) => {
+    try {
+      return readFileSync(String(path), "utf8");
+    } catch {
+      return null;
+    }
+  },
+  run: ({ script, cwd }) => {
+    const out = spawnSync(LOGIN.SHELL || "/bin/sh", ["-c", String(script)], {
+      encoding: "utf8",
+      cwd: typeof cwd === "string" && existsSync(cwd) ? cwd : homedir(),
+      env: LOGIN as NodeJS.ProcessEnv,
+      timeout: 30_000,
+      stdio: ["ignore", "pipe", "pipe"],
+    });
+    return { code: out.status, stdout: out.stdout ?? "", stderr: out.stderr ?? "" };
+  },
+};
+
+function serve(token: string): Server {
+  return createServer((socket) => {
+    let first = true;
+    socket.on("error", () => {});
+    frames(socket, (kind, body) => {
+      if (!first) return;
+      first = false;
+      socket.removeAllListeners("data");
+      let m: Record<string, unknown>;
+      try {
+        m = JSON.parse(body.toString("utf8"));
+      } catch {
+        return socket.destroy();
+      }
+      if (kind !== 1 || m.token !== token) return socket.end(json({ error: "Not paired with this host's Blueprint." }));
+      if (m.op === "spawn") return watch(startTerm(m as never), socket);
+      if (m.op === "attach") return watch(String(m.id), socket);
+      if (m.op === "call") {
+        socket.setNoDelay(true);
+        const answer = (raw: Record<string, unknown>) => {
+          const fn = calls[String(raw.fn)];
+          try {
+            if (!fn) throw new Error(`No call ${String(raw.fn)}`);
+            return { seq: raw.seq, value: fn((raw.args ?? {}) as Record<string, unknown>) ?? null };
+          } catch (e) {
+            return { seq: raw.seq, error: e instanceof Error ? e.message : String(e) };
+          }
+        };
+        socket.write(json(answer(m)));
+        frames(socket, (k, b) => k === 1 && socket.write(json(answer(JSON.parse(b.toString("utf8"))))));
+        return;
+      }
+      socket.end(json({ error: `No op ${String(m.op)}` }));
+    });
+  });
+}
+
+const listen = (server: Server) =>
+  new Promise<number>((done, fail) => {
+    server.once("error", fail);
+    server.listen(0, "127.0.0.1", () => done((server.address() as { port: number }).port));
+  });
+
+async function freePort(): Promise<number> {
+  const s = createServer();
+  const port = await listen(s);
+  await new Promise((d) => s.close(d));
+  return port;
+}
+
+async function main() {
+  mkdirSync(RUN, { recursive: true, mode: 0o700 });
+  const token = randomBytes(24).toString("hex");
+  const ptyPort = await listen(serve(token));
+  const webPort = await freePort();
+  const mcpPort = await freePort();
+  const vault = join(homedir(), ".blueprint-remote", "vault");
+  const next = spawn(process.execPath, [join(HERE, "server.js")], {
+    cwd: HERE,
+    env: {
+      ...LOGIN,
+      PORT: String(webPort),
+      HOSTNAME: "127.0.0.1",
+      NODE_ENV: "production",
+      NEXT_TELEMETRY_DISABLED: "1",
+      BLUEPRINT_VAULT: vault,
+      BLUEPRINT_REMOTE_TOKEN: token,
+      BLUEPRINT_GENERATOR: join(HERE, "scripts", "generate", "run.mjs"),
+    },
+    stdio: ["ignore", "inherit", "inherit"],
+  });
+  next.on("exit", (code) => {
+    console.error(`next exited (${code})`);
+    process.exit(1);
+  });
+  const state = join(RUN, "state.json");
+  writeFileSync(`${state}.part`, JSON.stringify({ pid: process.pid, version: VERSION, token, pty: ptyPort, web: webPort, mcp: mcpPort }), { mode: 0o600 });
+  renameSync(`${state}.part`, state);
+  const end = () => {
+    for (const t of terms.values()) t.pty.kill("SIGHUP");
+    next.kill();
+    rmSync(state, { force: true });
+    process.exit(0);
+  };
+  process.on("SIGTERM", end);
+  process.on("SIGINT", end);
+}
+
+main().catch((e) => {
+  console.error(e);
+  process.exit(1);
+});

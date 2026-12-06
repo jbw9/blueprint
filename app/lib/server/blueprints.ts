@@ -33,7 +33,7 @@ export interface BlueprintEntry {
 export function auditOf(id: string): string | null {
   const dir = listProjects().some((p) => p.id === id) ? projectDir(id) : null;
   const f = dir && join(dir, "audit.md");
-  return f && existsSync(f) ? readFileSync(f, "utf8") : null;
+  return f && existsSync(/*turbopackIgnore: true*/ f) ? readFileSync(/*turbopackIgnore: true*/ f, "utf8") : null;
 }
 
 /**

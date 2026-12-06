@@ -27,8 +27,8 @@ export async function POST(request: Request) {
   const turn = body.turn;
   const entry = turn === "latest" ? log.at(-1) : /^[\w-]{1,64}$/.test(turn) ? log.find((c) => c.id === turn) : undefined;
   const file = entry && join(dir, "snapshots", `${entry.id}.json`);
-  if (!file || !existsSync(file)) return Response.json({ error: "That turn's before-and-after is no longer kept." }, { status: 404 });
-  const snap = JSON.parse(readFileSync(file, "utf8")) as { files: { path: string; before: string | null; after: string | null }[] };
+  if (!file || !existsSync(/*turbopackIgnore: true*/ file)) return Response.json({ error: "That turn's before-and-after is no longer kept." }, { status: 404 });
+  const snap = JSON.parse(readFileSync(/*turbopackIgnore: true*/ file, "utf8")) as { files: { path: string; before: string | null; after: string | null }[] };
   const root = rootOf(open.file.RUN);
   const result = await restoreFiles(root, snap.files);
   return Response.json({ ...result, root, prompt: entry.prompt }, { status: result.ok ? 200 : 409 });

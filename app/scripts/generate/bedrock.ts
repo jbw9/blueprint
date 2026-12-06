@@ -181,9 +181,9 @@ const used = new Set<string>();
 export function sweepCache(): number {
   if (!cacheDir) return 0;
   let n = 0;
-  for (const f of readdirSync(cacheDir))
+  for (const f of readdirSync(/*turbopackIgnore: true*/ cacheDir))
     if (/^[0-9a-f]{64}\.json$/.test(f) && !used.has(f)) {
-      rmSync(join(cacheDir, f), { force: true });
+      rmSync(join(/*turbopackIgnore: true*/ cacheDir, f), { force: true });
       n++;
     }
   return n;

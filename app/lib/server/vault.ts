@@ -158,7 +158,7 @@ function migrate(v: Index): Index {
   const rename = (dir: string) => {
     for (const was of ["map", "bluprint"])
       for (const [a, b] of [[`${was}.json`, "blueprint.json"], [`${was}.base.json`, "blueprint.base.json"]])
-        if (existsSync(join(dir, a)) && !existsSync(join(dir, b))) renameSync(join(dir, a), join(dir, b));
+        if (existsSync(join(/*turbopackIgnore: true*/ dir, a)) && !existsSync(join(/*turbopackIgnore: true*/ dir, b))) renameSync(join(/*turbopackIgnore: true*/ dir, a), join(/*turbopackIgnore: true*/ dir, b));
   };
   const resnap = (file: string) => {
     let snap: Record<string, unknown>;
@@ -229,7 +229,10 @@ const git = (root: string, ...args: string[]) => {
   }
 };
 
-const TSX = ["--import", pathToFileURL(join(process.cwd(), "node_modules", "tsx", "dist", "loader.mjs")).href];
+/** The generator: its source run by tsx here, or as bundled for an SSH host (scripts/remote/bundle.mjs). */
+const GENERATOR = process.env.BLUEPRINT_GENERATOR
+  ? [process.env.BLUEPRINT_GENERATOR]
+  : ["--import", pathToFileURL(join(process.cwd(), "node_modules", "tsx", "dist", "loader.mjs")).href, "scripts/generate/run.mts"];
 
 const alive = (pid: number) => {
   try {
@@ -459,7 +462,7 @@ export function generate(id: string, claude?: string, explain?: Explain, full?: 
   const child = spawn(
     process.execPath,
     // A quick blueprint in a few minutes, then each section written in full in its place (pipeline.ts, --fast).
-    [...TSX, "scripts/generate/run.mts", p.root, "--name", id, "--out", dir, "--fast"],
+    [...GENERATOR, p.root, "--name", id, "--out", dir, "--fast"],
     {
       cwd: process.cwd(),
       detached: true,
@@ -705,7 +708,7 @@ export function updateBlueprint(root: string, claude?: string, turn?: Turn, forc
   const log = openSync(join(dir, "update.log"), "w");
   const child = spawn(
     process.execPath,
-    [...TSX, "scripts/generate/run.mts", p.root, "--update", "--out", dir, ...(opened ? ["--opened"] : [])],
+    [...GENERATOR, p.root, "--update", "--out", dir, ...(opened ? ["--opened"] : [])],
     {
       cwd: process.cwd(),
       detached: true,
@@ -752,7 +755,7 @@ export function tellStory(id: string, claude?: string): boolean {
   if (!p || !blueprintFileOf(id) || telling(id)) return false;
   const dir = projectDir(id);
   const log = openSync(join(dir, "story.log"), "w");
-  const child = spawn(process.execPath, [...TSX, "scripts/generate/run.mts", p.root, "--story", "--out", dir], {
+  const child = spawn(process.execPath, [...GENERATOR, p.root, "--story", "--out", dir], {
     cwd: process.cwd(),
     detached: true,
     windowsHide: true,
@@ -806,7 +809,7 @@ export function blueprintReview(id: string, commit: string, claude?: string): Re
   // The worktree is the whole repository; the project may be a folder in it.
   const sub = execFileSync("git", ["-C", p.root, "rev-parse", "--show-prefix"], { encoding: "utf8", windowsHide: true }).trim();
   const log = openSync(join(out, "update.log"), "w");
-  const child = spawn(process.execPath, [...TSX, "scripts/generate/run.mts", join(tree, sub), "--update", "--out", out], {
+  const child = spawn(process.execPath, [...GENERATOR, join(tree, sub), "--update", "--out", out], {
     cwd: process.cwd(),
     detached: true,
     windowsHide: true,

@@ -18,6 +18,8 @@
 # next.js
 /.next/
 /out/
+/.next-remote/
+/remote/
 
 # production
 /build
