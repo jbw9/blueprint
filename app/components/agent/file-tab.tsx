@@ -28,7 +28,8 @@ type Read =
   | { kind: "image"; url: string; bytes: number }
   | { kind: "other"; why: string };
 
-export function FileTab({ path, line, visible, inset }: { path: string; line?: number; visible: boolean; inset?: string }) {
+/** `host` is the SSH host the file is on, whose blueprintd reads and writes it (src-tauri/src/files.rs). */
+export function FileTab({ path, host, line, visible, inset }: { path: string; host?: string; line?: number; visible: boolean; inset?: string }) {
   const [read, setRead] = useState<Read | null>(null);
   const [draft, setDraft] = useState<string | null>(null);
   const [saved, setSaved] = useState<"saved" | string | null>(null);
@@ -36,10 +37,10 @@ export function FileTab({ path, line, visible, inset }: { path: string; line?: n
   const [caret, setCaret] = useState<{ line: number; col: number } | null>(null);
   const [view, setView] = useMarkdownView();
   const md = MARKDOWN.test(path);
-  const image = useLocalImages(path.slice(0, path.lastIndexOf("/")));
+  const image = useLocalImages(path.slice(0, path.lastIndexOf("/")), host);
 
   const load = () =>
-    invoke<ArrayBuffer>("file_read", { path }).then((buf): Read => {
+    invoke<ArrayBuffer>("file_read", { path, host: host ?? null }).then((buf): Read => {
       if (IMAGE.test(path)) {
         const type = path.toLowerCase().endsWith(".svg") ? "image/svg+xml" : "";
         return { kind: "image", url: URL.createObjectURL(new Blob([buf], type ? { type } : {})), bytes: buf.byteLength };
@@ -76,7 +77,7 @@ export function FileTab({ path, line, visible, inset }: { path: string; line?: n
   async function save() {
     if (!dirty || read?.kind !== "text") return;
     try {
-      await invoke("file_write", { path, text: draft, expected: text });
+      await invoke("file_write", { path, text: draft, expected: text, host: host ?? null });
       setRead({ kind: "text", text: draft! });
       setDraft(null);
       setSaved("saved");
@@ -160,7 +161,7 @@ const localOf = (dir: string, src: string) =>
   /^[a-z][a-z0-9+.-]*:/i.test(src) ? null : src.startsWith("/") ? src : `${dir}/${decodeURIComponent(src.split(/[?#]/)[0])}`;
 
 /** Images beside the file, read off disk once each and kept while the tab is open. */
-function useLocalImages(dir: string): Resolve {
+function useLocalImages(dir: string, host?: string): Resolve {
   const [cache] = useState(() => new Map<string, Promise<string>>());
   useEffect(
     () => () => {
@@ -176,12 +177,12 @@ function useLocalImages(dir: string): Resolve {
       let p = cache.get(local);
       if (!p) {
         const type = local.toLowerCase().endsWith(".svg") ? { type: "image/svg+xml" } : {};
-        p = invoke<ArrayBuffer>("file_read", { path: local }).then((buf) => URL.createObjectURL(new Blob([buf], type)));
+        p = invoke<ArrayBuffer>("file_read", { path: local, host: host ?? null }).then((buf) => URL.createObjectURL(new Blob([buf], type)));
         cache.set(local, p);
       }
       return p;
     },
-    [dir, cache],
+    [dir, host, cache],
   );
 }
 

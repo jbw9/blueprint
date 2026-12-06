@@ -655,9 +655,9 @@ export function Workspace() {
     if (plan && !plan.main) bring(plan.key);
   }, [upFront?.key, bring]);
   /** A file a terminal named, in an editor tab in the main view: the one already open, or a new one. */
-  const openFile = (cwd: string, file: string, line?: number) => {
-    const open = tabsNow.current.find((x) => x.kind === "file" && x.cwd === cwd && x.file === file);
-    if (!open) return add(null, { kind: "file", title: file.slice(file.lastIndexOf("/") + 1), cwd, file, line, main: true });
+  const openFile = (cwd: string, file: string, line?: number, host?: string) => {
+    const open = tabsNow.current.find((x) => x.kind === "file" && x.cwd === cwd && x.file === file && x.host === host);
+    if (!open) return add(null, { kind: "file", title: file.slice(file.lastIndexOf("/") + 1), cwd, host, file, line, main: true });
     patch(open.key, { line });
     bring(open.key);
   };
@@ -1574,7 +1574,7 @@ export function Workspace() {
           if (t.kind === "file")
             return !t.file ? null : (
               <Held key={t.key} slot={slot}>
-                <FileTab path={t.file} line={t.line} visible={visible} inset={t.main ? inset : undefined} />
+                <FileTab path={t.file} host={t.host} line={t.line} visible={visible} inset={t.main ? inset : undefined} />
               </Held>
             );
           if (t.kind === "diff")
@@ -1632,7 +1632,7 @@ export function Workspace() {
             onCredit={(credit) => patch(t.key, { credit, outOfCredit: false })}
             onOpenPlan={() => reopenPlan(t.key, t.cwd)}
             session={t.session}
-            onOpenFile={(file, line) => openFile(t.cwd, file, line)}
+            onOpenFile={(file, line) => openFile(t.cwd, file, line, t.host)}
             onSpawn={(pty) => {
               patch(t.key, { pty });
               tabStarted(pty, t.start === CLAUDE.id);

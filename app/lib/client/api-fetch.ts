@@ -11,8 +11,8 @@ export function setOpenHost(host: string | undefined) {
 
 export const currentHost = () => openHost;
 
-/** `fetch`, tagged with `host` (the open blueprint's, unless named) when it is on an SSH host. */
-export function apiFetch(input: string, init?: RequestInit, host: string | undefined = openHost): Promise<Response> {
+/** `fetch`, tagged with `host` (the open blueprint's, unless named; null for this computer) when it is on an SSH host. */
+export function apiFetch(input: string, init?: RequestInit, host: string | null | undefined = openHost): Promise<Response> {
   if (!host) return fetch(input, init);
   const headers = new Headers(init?.headers);
   headers.set("x-blueprint-host", host);

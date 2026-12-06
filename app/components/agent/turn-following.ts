@@ -28,7 +28,7 @@ export function useTurnFollowing({
   tabs: Tab[];
   setTabs: Dispatch<SetStateAction<Tab[]>>;
   /** Opens a file Claude asked to show in an editor tab (the workspace's openFile, as of the latest render). */
-  opening: RefObject<(cwd: string, file: string, line?: number) => void>;
+  opening: RefObject<(cwd: string, file: string, line?: number, host?: string) => void>;
   /** Opens a plan Claude wrote beside it (the workspace's showPlan, as of the latest render). */
   planning: RefObject<(from: number, cwd: string, got: { text: string; file: string | null }) => void>;
   closedPlans: RefObject<Record<number, Plan>>;
@@ -38,13 +38,13 @@ export function useTurnFollowing({
   /** The project in front: only a Claude working there moves its blueprint. */
   latest: RefObject<{ here: string }>;
 }) {
-  const started = JSON.stringify(tabs.filter((t) => t.pty !== undefined).map((t) => [t.key, t.pty, t.cwd]));
+  const started = JSON.stringify(tabs.filter((t) => t.pty !== undefined).map((t) => [t.key, t.pty, t.cwd, t.host ?? null]));
   useEffect(() => {
-    const ids: [number, number, string][] = JSON.parse(started);
+    const ids: [number, number, string, string | null][] = JSON.parse(started);
     if (!ids.length) return;
     let stopped = false;
     const tick = () =>
-      ids.forEach(([key, pty, cwd]) =>
+      ids.forEach(([key, pty, cwd, host]) =>
         invoke<{
           claude: boolean;
           agent: string | null;
@@ -58,7 +58,7 @@ export function useTurnFollowing({
           session: string | null;
         }>("pty_state", { id: pty })
           .then(({ claude: live, agent, busy, status: said, turn, acts, plan, approved, steps = [], session }) => {
-            if (turn && cwd) void followTurn(cwd, turn);
+            if (turn && cwd) void followTurn(cwd, turn, false, host);
             // Not once stopped: a poll answered after its tab closed would leave the project
             // mid-turn for good, and its commits would never update the blueprint (statusbar.tsx).
             if (!stopped && live && cwd && (said === "working" || said === "waiting")) midTurn.set(pty, cwd);
@@ -85,7 +85,7 @@ export function useTurnFollowing({
             // explaining it (lib/agent/act.ts). One in a project not in front would move
             // another project's blueprint, so its acts are dropped.
             // A file opens beside its own Claude, whichever project is in front.
-            acts?.forEach((a) => (a.verb === "file" ? opening.current(cwd, a.file, a.line ?? undefined) : cwd === latest.current.here && announceAct(a)));
+            acts?.forEach((a) => (a.verb === "file" ? opening.current(cwd, a.file, a.line ?? undefined, host ?? undefined) : cwd === latest.current.here && announceAct(a)));
             // Same array when nothing moved: a new one every tick would reset
             // the paste effect's timer below before it could ever fire.
             const statusOf = (x: Tab): Status | undefined =>

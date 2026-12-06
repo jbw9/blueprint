@@ -8,9 +8,10 @@ export function claudeMidTurnIn(root: string) {
   return [...midTurn.values()].some((cwd) => cwd === root || cwd.startsWith(`${root}/`) || cwd.startsWith(`${root}\\`));
 }
 
-/** Asks for the blueprint to follow a turn that edited `root` (on the next commit, unless `force`d); a checkout no project blueprints is said so in the title bar. */
-export async function followTurn(root: string, turn: Turn, force = false) {
-  const res = await updateBlueprint(root, turn, force);
+/** Asks for the blueprint to follow a turn that edited `root` (on the next commit, unless `force`d); a checkout no project blueprints is said so in the title bar.
+ * `host` is the SSH host `root` is on, null for this computer. */
+export async function followTurn(root: string, turn: Turn, force = false, host?: string | null) {
+  const res = await updateBlueprint(root, turn, force, false, host);
   // Not one of the user's projects: the title bar says so, and offers to import it.
   if (res?.skipped) window.dispatchEvent(new CustomEvent(UNFOLLOWED, { detail: root }));
 }

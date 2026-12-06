@@ -11,7 +11,7 @@
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
@@ -137,6 +137,31 @@ function watch(id: string, socket: Socket) {
   });
 }
 
+/** Claude Code keeps a pasted image at `/tmp/claude-<uid>/<cwd, slugged>/<session>/images/<n>.<ext>`;
+ * without the session, the newest conversation there that has image `n`. */
+function pastedImage(cwd: string, session: string | null, n: string): string | null {
+  const slug = cwd.replace(/[^A-Za-z0-9]/g, "-");
+  let best: { when: number; path: string } | null = null;
+  const list = (d: string) => {
+    try {
+      return readdirSync(d);
+    } catch {
+      return [];
+    }
+  };
+  for (const tmp of list("/tmp").filter((f) => f.startsWith("claude-"))) {
+    const project = join("/tmp", tmp, slug);
+    for (const s of session ? [session] : list(project)) {
+      const images = join(project, s, "images");
+      const f = list(images).find((x) => x.replace(/\.[^.]*$/, "") === n);
+      if (!f) continue;
+      const when = statSync(join(images, f)).mtimeMs;
+      if (!best || when > best.when) best = { when, path: join(images, f) };
+    }
+  }
+  return best?.path ?? null;
+}
+
 /** One-shot requests from the app: a tab's state files, and short commands in the login env. */
 const calls: Record<string, (a: Record<string, unknown>) => unknown> = {
   hello: () => ({ version: VERSION, home: homedir(), shell: LOGIN.SHELL ?? null, run: RUN }),
@@ -207,6 +232,26 @@ const calls: Record<string, (a: Record<string, unknown>) => unknown> = {
     } else writeFileSync(p, String(text));
     if (typeof mode === "number") chmodSync(p, mode);
     return null;
+  },
+  /** A file's bytes, each as the character of the same number (latin1). */
+  bytes: ({ path }) => readFileSync(String(path)).toString("latin1"),
+  /** The editor's save: refused as `stale` if the file changed since it read `expected`. */
+  save: ({ path, text, expected }) => {
+    if (readFileSync(String(path), "utf8") !== expected) throw new Error("stale");
+    writeFileSync(String(path), String(text));
+    return null;
+  },
+  /** Where a path a terminal at `cwd` printed points, if it is a file (src-tauri/src/files.rs). */
+  resolve: ({ text, cwd, session }) => {
+    const t = String(text);
+    const image = /^\[Image #(\d+)\]$/.exec(t);
+    if (image) return pastedImage(String(cwd), typeof session === "string" ? session : null, image[1]);
+    const p = t.startsWith("~/") ? join(homedir(), t.slice(2)) : resolve(String(cwd), t);
+    try {
+      return statSync(p).isFile() ? realpathSync(p) : null;
+    } catch {
+      return null;
+    }
   },
   read: ({ path }) => {
     try {

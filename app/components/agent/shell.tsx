@@ -499,7 +499,7 @@ export function Shell({
           void Promise.all(
             found.map(async (m) => {
               const ref = m[1] ?? m[0];
-              const path = await invoke<string | null>("file_resolve", { text: ref, cwd: cwd ?? "", session: session ?? null }).catch(() => null);
+              const path = await invoke<string | null>("file_resolve", { text: ref, cwd: cwd ?? "", session: session ?? null, host: sshHost ?? null }).catch(() => null);
               if (!path) return null;
               const at = Number(m[2]) || undefined;
               return {

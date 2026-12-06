@@ -22,13 +22,18 @@ export interface Turn {
  * leaves one far behind alone. `skipped` when the checkout is not one of the
  * user's projects.
  */
-export async function updateBlueprint(root: string, turn?: Turn, force = false, opened = false): Promise<{ skipped?: boolean } | null> {
+/** `host` is the SSH host `root` is on (null for this computer); the open blueprint's when not named. */
+export async function updateBlueprint(root: string, turn?: Turn, force = false, opened = false, host?: string | null): Promise<{ skipped?: boolean } | null> {
   const found = await findClaude();
-  return apiFetch("/api/projects", {
-    method: "POST",
-    headers: { "content-type": "application/json" },
-    body: JSON.stringify({ action: "update", root, claude: found?.path, turn, force, ...(opened ? { opened: true } : {}) }),
-  })
+  return apiFetch(
+    "/api/projects",
+    {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ action: "update", root, claude: found?.path, turn, force, ...(opened ? { opened: true } : {}) }),
+    },
+    host,
+  )
     .then((r) => r.json())
     .catch(() => null);
 }
