@@ -39,7 +39,10 @@ const bundle = (entry, file, external = []) =>
     target: "node22",
     format: "esm",
     external,
-    banner: { js: "import { createRequire as __bpRequire } from 'node:module'; const require = __bpRequire(import.meta.url);" },
+    // What CommonJS code bundled in (TypeScript's among it) expects of the module it is in.
+    banner: {
+      js: "import { createRequire as __bpRequire } from 'node:module'; import { fileURLToPath as __bpPath } from 'node:url'; import { dirname as __bpDir } from 'node:path'; const require = __bpRequire(import.meta.url); const __filename = __bpPath(import.meta.url); const __dirname = __bpDir(__filename);",
+    },
     logLevel: "warning",
   });
 await bundle("scripts/generate/run.mts", "scripts/generate/run.mjs", ["web-tree-sitter"]);

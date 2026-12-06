@@ -55,6 +55,13 @@ export function loginEnv(): Record<string, string> {
 
 const LOGIN = loginEnv();
 
+/** The host's Claude Code where its PATH has none: where its installers put it (as src-tauri/src/remote_pty.rs looks). */
+function claudeOffPath(): string | undefined {
+  const found = spawnSync(LOGIN.SHELL || "/bin/sh", ["-c", "command -v claude"], { env: LOGIN as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "ignore"], timeout: 10_000 });
+  if (found.status === 0) return undefined;
+  return [join(homedir(), ".local", "bin", "claude"), join(homedir(), ".claude", "local", "claude")].find((f) => existsSync(f));
+}
+
 function frame(kind: 1 | 2, payload: Buffer | string): Buffer {
   const body = typeof payload === "string" ? Buffer.from(payload) : payload;
   const head = Buffer.alloc(5);
@@ -339,6 +346,7 @@ async function main() {
   const ptyPort = await listen(serve(token));
   const webPort = await freePort();
   const vault = join(homedir(), ".blueprint-remote", "vault");
+  const claude = claudeOffPath();
   const next = spawn(process.execPath, [join(HERE, "server.js")], {
     cwd: HERE,
     env: {
@@ -350,6 +358,7 @@ async function main() {
       BLUEPRINT_VAULT: vault,
       BLUEPRINT_REMOTE_TOKEN: token,
       BLUEPRINT_GENERATOR: join(HERE, "scripts", "generate", "run.mjs"),
+      ...(claude ? { SLOP_CLAUDE: claude } : {}),
     },
     stdio: ["ignore", "inherit", "inherit"],
   });
