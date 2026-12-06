@@ -69,13 +69,38 @@ pub fn start(app: AppHandle) {
 
 /// This server's address for tab `tab`, once it is up.
 pub fn url(tab: u32) -> Option<String> {
+    url_at(tab, SERVER.get()?.port)
+}
+
+/// The address for tab `tab` as `port` reaches it: this server's own, or the port on an SSH host
+/// that the tunnel forwards here (ssh.rs).
+pub fn url_at(tab: u32, port: u16) -> Option<String> {
     let s = SERVER.get()?;
-    Some(format!("http://127.0.0.1:{}/mcp/{}/{tab}", s.port, s.token))
+    Some(format!("http://127.0.0.1:{port}/mcp/{}/{tab}", s.token))
 }
 
 /// The `--mcp-config` for Claude in tab `tab`, once the server is up.
 pub fn config(tab: u32) -> Option<String> {
-    Some(json!({ "mcpServers": { "blueprint-preview": { "type": "http", "url": url(tab)? } } }).to_string())
+    config_at(tab, SERVER.get()?.port)
+}
+
+pub fn config_at(tab: u32, port: u16) -> Option<String> {
+    Some(json!({ "mcpServers": { "blueprint-preview": { "type": "http", "url": url_at(tab, port)? } } }).to_string())
+}
+
+/// This server's port, for a tunnel to forward to.
+pub fn port() -> Option<u16> {
+    SERVER.get().map(|s| s.port)
+}
+
+/// Ports on SSH hosts forwarded here: a Claude there names one of them as the host it calls.
+static FORWARDED: Mutex<Vec<u16>> = Mutex::new(Vec::new());
+
+pub fn forwarded_from(port: u16) {
+    let mut f = FORWARDED.lock().unwrap();
+    if !f.contains(&port) {
+        f.push(port);
+    }
 }
 
 fn handle(conn: TcpStream, app: &AppHandle) -> std::io::Result<()> {
@@ -85,7 +110,8 @@ fn handle(conn: TcpStream, app: &AppHandle) -> std::io::Result<()> {
     let head = read_head(&mut r)?;
     // Only ever addressed as itself: a page that rebinds a name to the loopback is turned away.
     let host = head.get("host").unwrap_or("");
-    if host != format!("127.0.0.1:{}", s.port) && host != format!("localhost:{}", s.port) {
+    let named = |p: u16| host == format!("127.0.0.1:{p}") || host == format!("localhost:{p}");
+    if !named(s.port) && !FORWARDED.lock().unwrap().iter().any(|p| named(*p)) {
         return respond(&mut w, "403 Forbidden", "text/plain", b"", &[]);
     }
     let mut line = head.line.split_whitespace();

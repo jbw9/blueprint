@@ -13,6 +13,7 @@ mod rename;
 mod server;
 mod shell;
 mod signins;
+mod ssh;
 mod update;
 
 use tauri::Manager;
@@ -150,6 +151,10 @@ pub fn run() {
             files::file_resolve,
             files::file_read,
             files::file_write,
+            ssh::ssh_hosts,
+            ssh::ssh_test,
+            ssh::ssh_connect,
+            ssh::ssh_status,
             update::update_restart,
         ])
         .build(tauri::generate_context!())
@@ -161,6 +166,7 @@ pub fn run() {
                 app.state::<pty::Ptys>().kill_all();
                 app.state::<preview::Previews>().close_all();
                 devices::stop_all();
+                ssh::disconnect_all();
                 server::stop(app);
                 if !cfg!(debug_assertions) {
                     update::on_exit(app);
