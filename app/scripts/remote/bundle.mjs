@@ -102,4 +102,5 @@ for (const f of files) {
 writeFileSync(join(out, "blueprintd.gz"), gzipSync(Buffer.concat(records), { level: 9 }));
 writeFileSync(join(out, "VERSION"), `${version}\n`);
 rmSync(stage, { recursive: true, force: true });
+rmSync(join(root, dist), { recursive: true, force: true });
 console.log(`remote/blueprintd.gz ${version}`);

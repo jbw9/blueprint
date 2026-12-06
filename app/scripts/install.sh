@@ -51,6 +51,8 @@ else
     if [ -e "$f" ]; then clone "$f" "$next/"; fi
   done
   (cd "$next" && node node_modules/next/dist/bin/next build)
+  # What the app sends to SSH hosts (src-tauri/src/ssh.rs).
+  (cd "$next" && node scripts/remote/bundle.mjs)
   built=src-tauri/target/release
   art=src-tauri/icons
 fi
