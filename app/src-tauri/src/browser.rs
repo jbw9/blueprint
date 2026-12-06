@@ -45,10 +45,14 @@ pub async fn browser_open(
     height: f64,
     zoom: f64,
     project: Option<String>,
+    host: Option<String>,
 ) -> Result<String, String> {
     let window = app.get_window("main").ok_or("The window is gone.")?;
     if !label.starts_with("browser-") || app.get_webview(&label).is_some() {
         return Err(format!("Not a label for a new page: {label}"));
+    }
+    if let Some(h) = &host {
+        fenced(&app, h, &url)?;
     }
     let (tell, me) = (app.clone(), label.clone());
     let (own, mine) = (app.clone(), label.clone());
@@ -68,6 +72,11 @@ pub async fn browser_open(
         });
     if let Some(root) = project {
         builder = builder.data_store_identifier(crate::signins::store_of(&root));
+    }
+    if let Some(h) = host {
+        let (fence, there) = (app.clone(), h.clone());
+        builder = builder.on_navigation(move |url| fenced(&fence, &there, url.as_str()).is_ok());
+        HOSTS.lock().unwrap().get_or_insert_with(Default::default).insert(label.clone(), h);
     }
     let view = window
         .add_child(builder, LogicalPosition::new(x, y), LogicalSize::new(width, height))
@@ -141,7 +150,27 @@ pub fn overlay_app(window: &tauri::WebviewWindow) {
 
 #[tauri::command]
 pub async fn browser_go(app: AppHandle, label: String, url: String) -> Result<(), String> {
-    app.get_webview(&label).ok_or(GONE)?.navigate(web(&url)?).map_err(|e| e.to_string())
+    let view = app.get_webview(&label).ok_or(GONE)?;
+    if let Some(h) = HOSTS.lock().unwrap().as_ref().and_then(|m| m.get(&label)) {
+        fenced(&app, h, &url)?;
+    }
+    view.navigate(web(&url)?).map_err(|e| e.to_string())
+}
+
+/// The SSH host of each page's project, by its label, for a project on one (ssh.rs).
+static HOSTS: std::sync::Mutex<Option<std::collections::HashMap<String, String>>> = std::sync::Mutex::new(None);
+
+/// Whether a page of a project on the SSH host `host` may go to `url`: only to a preview
+/// of that host's servers (preview.rs). The web is not reached from here for it.
+fn fenced(app: &AppHandle, host: &str, url: &str) -> Result<(), String> {
+    let u = Url::parse(url).map_err(|_| format!("Not an address: {url}"))?;
+    let local = matches!(u.host_str(), Some("localhost" | "127.0.0.1" | "[::1]"));
+    let shown = u.scheme() == "http" && local && u.port().is_some_and(|p| app.state::<crate::preview::Previews>().shows(host, p));
+    if shown || u.scheme() == "about" {
+        Ok(())
+    } else {
+        Err(format!("The preview of a project on {host} opens only {host}'s own servers, not {url}"))
+    }
 }
 
 /// Runs `js` in the page and returns its value. The tab's agent calls go
@@ -239,6 +268,9 @@ fn picture(_: tauri::webview::PlatformWebview, tx: mpsc::Sender<Option<Vec<u8>>>
 
 #[tauri::command]
 pub async fn browser_close(app: AppHandle, label: String) {
+    if let Some(m) = HOSTS.lock().unwrap().as_mut() {
+        m.remove(&label);
+    }
     if let Some(view) = app.get_webview(&label) {
         let _ = view.close();
     }

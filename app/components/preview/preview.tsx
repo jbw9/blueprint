@@ -20,6 +20,7 @@ import { agent as ask, tools } from "@/components/preview/tools";
 import { PAD, clamp, keepSize, storedSize, type Size } from "@/components/preview/viewport";
 import { keepOver } from "@/components/preview/webview";
 import { usePicks, type Target } from "@/lib/agent/context";
+import { asksWeb } from "@/lib/agent/preview";
 import { PRESETS, registerPreview, type Call } from "@/lib/agent/preview";
 import { cn } from "@/lib/client/utils";
 import { isDesktop } from "@/lib/client/platform";
@@ -49,6 +50,7 @@ import { isDesktop } from "@/lib/client/platform";
 export function Preview({
   id,
   root,
+  host: sshHost,
   target: served,
   visible,
   waiting,
@@ -67,6 +69,8 @@ export function Preview({
   /** Its tab's key: what Claude's calls find it by. */
   id: number;
   root: string;
+  /** The SSH host the project is on (src-tauri/src/ssh.rs): the Preview opens that host's servers and no page from the web. */
+  host?: string;
   /** The project's dev server's address, once it has printed one: where the
    * tab goes until it is pointed at another server of its own. */
   target?: string;
@@ -112,6 +116,13 @@ export function Preview({
   // The address bar: where the page is, or what is being typed into it.
   const [shown, setShown] = useState("");
   const [draft, setDraft] = useState<string | null>(null);
+  // A page from the web asked for in the address bar of a project on an SSH host, which does not open.
+  const [refused, setRefused] = useState<string | null>(null);
+  const [shownWas, setShownWas] = useState(shown);
+  if (shownWas !== shown) {
+    setShownWas(shown);
+    setRefused(null);
+  }
   const [size, setSize] = useState<Size | null>(() => storedSize(root));
   const [box, setBox] = useState<Size>({ w: 0, h: 0 });
   const [badge, setBadge] = useState(false);
@@ -174,7 +185,7 @@ export function Preview({
   // What the Preview's code kept outside it works with (parts.ts): gathered
   // when that code is called, not in render.
   const parts = (): Parts => ({
-    id, root, stage, sheet, sizeBadge, proxy, browser, ownStore, signingNow, signedIn, here, server, log, dialogs,
+    id, root, host: sshHost ?? null, stage, sheet, sizeBadge, proxy, browser, ownStore, signingNow, signedIn, here, server, log, dialogs,
     pending, everLoaded, missed, trail, view, hear, replace, setPointed, setShown, setBadge, setWeb, setSigning,
     display, go, fail, loaded, nextLoad, navigate, agent, resize,
   });
@@ -203,7 +214,7 @@ export function Preview({
       return;
     }
     let gone = false;
-    invoke<{ id: number; port: number }>("preview_open", { target })
+    invoke<{ id: number; port: number }>("preview_open", { target, host: sshHost ?? null })
       .then((p) => {
         if (gone) return void invoke("preview_close", { id: p.id });
         proxy.current = p;
@@ -507,9 +518,9 @@ export function Preview({
           className="mx-1 min-w-0 flex-1"
           onSubmit={(e) => {
             e.preventDefault();
-            if (draft?.trim()) {
-              void navigate(draft.trim()).catch(() => {});
-            }
+            const v = draft?.trim();
+            if (v && sshHost && asksWeb(v)) setRefused(`Only ${sshHost}'s own servers open here, not ${v}`);
+            else if (v) void navigate(v).catch(() => {});
             setDraft(null);
             (document.activeElement as HTMLElement | null)?.blur();
           }}
@@ -517,9 +528,10 @@ export function Preview({
           <input
             ref={address}
             aria-label="Address"
-            value={draft ?? shown}
+            value={draft ?? refused ?? shown}
             placeholder={target ? "" : blank ? "Search or type an address" : "localhost:3000, or search the web"}
             onFocus={(e) => {
+              setRefused(null);
               setDraft(shown);
               e.currentTarget.select();
             }}
@@ -529,7 +541,10 @@ export function Preview({
               if (e.key === "Escape") (e.target as HTMLElement).blur();
             }}
             spellCheck={false}
-            className="h-7 w-full rounded-md border border-border-gray bg-card px-2.5 font-mono text-[11.5px] text-ink outline-none placeholder:text-faint focus:border-accent/60"
+            className={cn(
+              "h-7 w-full rounded-md border border-border-gray bg-card px-2.5 font-mono text-[11.5px] text-ink outline-none placeholder:text-faint focus:border-accent/60",
+              draft === null && refused && "text-clay-ink",
+            )}
           />
         </form>
         <Devices size={size} fill={fill} resize={resize} />

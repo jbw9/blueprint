@@ -1,3 +1,5 @@
+import { invoke } from "@tauri-apps/api/core";
+
 /**
  * The previews open in the workspace, and how a call from Claude reaches one
  * (src-tauri/src/mcp.rs): it arrives as a `blueprint:preview` event naming the tab
@@ -91,6 +93,21 @@ export function findQuestion(text: string): string | null {
 }
 
 /** `host:port` of an address, for telling one server from another. */
+/** `url`, an address on the SSH host `host`, as this computer reaches it: through a port here (src-tauri/src/ssh.rs). */
+export async function fromHost(host: string, url: string): Promise<string> {
+  const at = new URL(/^https?:\/\//.test(url) ? url : `http://${url}`);
+  at.port = String(await invoke<number>("ssh_forward", { host, port: Number(at.port || 80) }));
+  at.hostname = "localhost";
+  return at.toString();
+}
+
+/** Whether `v`, asked of a Preview, is a page from the web: not an address on this machine, a path, or back, forward, reload. */
+export const asksWeb = (v: string) => !hostOf(v) && !/^(\/|back$|forward$|reload$)/.test(v.trim());
+
+/** Why a page from the web does not open for a project on the SSH host `host`. */
+export const offHost = (host: string) =>
+  `This project is on ${host}, and its Preview opens only ${host}'s own servers, like http://localhost:3000. Pages from the web do not open in it: use the tools on ${host} to read the web.`;
+
 export function hostOf(url: string): string | null {
   const m = url.match(/^(?:https?:\/\/)?((?:localhost|127\.0\.0\.1|0\.0\.0\.0|\[::1\]):\d+)/);
   return m ? m[1].replace("0.0.0.0", "localhost") : null;

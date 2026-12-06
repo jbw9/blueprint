@@ -42,6 +42,8 @@ type Set<T> = Dispatch<SetStateAction<T>>;
 export type Parts = {
   id: number;
   root: string;
+  /** The SSH host the project is on, if it is on one: its pages reach that host's servers and nothing else. */
+  host: string | null;
   stage: RefObject<HTMLDivElement | null>;
   sheet: RefObject<HTMLDivElement | null>;
   sizeBadge: RefObject<HTMLDivElement | null>;

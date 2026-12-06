@@ -29,7 +29,7 @@ import { SHOW_BLUEPRINT, TOGGLE, setWorkspaceOpen } from "@/lib/agent/workspace-
 import { useLocation } from "@/components/chrome/crumbs";
 import { DROP_TARGET, DropMarker, BlueprintIcon, NewTab, OPEN_BLANK, OPEN_PREVIEW, TAB_OPENED, TAB_STRIP, TabClose, TabLabel, openInTab, show as showTab, tabLook, tabTitle, useDropOn } from "@/components/chrome/tabs";
 import { closeTab, justOpened, selectTab, useTabs } from "@/lib/client/tabs";
-import { findAddress, findQuestion, findTaken, hostOf, previewOf, type Call } from "@/lib/agent/preview";
+import { asksWeb, findAddress, findQuestion, findTaken, fromHost, hostOf, offHost, previewOf, type Call } from "@/lib/agent/preview";
 import { readSettings } from "@/lib/client/settings";
 import { onCreditChanged, readCredit } from "@/lib/client/credit";
 import { onClosed } from "@/lib/client/open-projects";
@@ -96,19 +96,6 @@ let nextKey = 1;
 /** Sent to a Claude moved off Blueprint credit after a call was refused, so its turn goes on. */
 const CARRY_ON = "Blueprint credit ran out partway through. You're on my own Claude Code now: carry on where you left off.";
 
-
-/** `url` as this computer reaches it, for a Claude on the SSH host `host`: its localhost is the host's,
- * reached through a port here (src-tauri/src/ssh.rs). Any other address is the web's, the same from both. */
-async function fromHost(host: string, url: string): Promise<string> {
-  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/;
-  const full = /^https?:\/\//.test(url) ? url : local.test(url) ? `http://${url}` : null;
-  if (!full) return url;
-  const at = new URL(full);
-  if (!local.test(at.host) || !at.port) return url;
-  at.port = String(await invoke<number>("ssh_forward", { host, port: Number(at.port) }));
-  at.hostname = "localhost";
-  return at.toString();
-}
 
 export function Workspace() {
   const blueprint = useBlueprint();
@@ -182,11 +169,13 @@ export function Workspace() {
     return () => setWorkspaceOpen(false);
   }, [open]);
 
+  /** The SSH host each project opened here is on, by its root; none for this computer's. */
+  const sshHostOf = useRef<Record<string, string | undefined>>({});
   const add = useCallback(
     (start: string | null, extra?: Partial<Tab>, behind?: boolean) => {
       const key = nextKey++;
       const cwd = extra?.cwd ?? here;
-      const host = cwd === here ? currentHost() : undefined;
+      const host = cwd === here ? currentHost() : sshHostOf.current[cwd];
       // A Preview opens in the main view, not beside Claude in the window.
       const main = extra?.main ?? extra?.kind === "preview";
       setTabs((t) => [...t, { key, kind: "shell", start, ran: start, title: "terminal", cwd, host, live: false, busy: false, main, ...extra }]);
@@ -284,8 +273,6 @@ export function Workspace() {
    * Not over an address something else pointed the Preview at.
    */
   const starting = useRef(new Set<string>());
-  /** The SSH host each project opened here is on, by its root; none for this computer's. */
-  const sshHostOf = useRef<Record<string, string | undefined>>({});
   const startDev = useCallback(
     (root: string, dir?: string, force?: boolean, port?: number) => {
       const sites = projectsNow.current[root]?.web ?? [];
@@ -492,8 +479,9 @@ export function Workspace() {
     try {
       const from = tabsNow.current.find((x) => x.pty === tab);
       const root = from?.cwd ?? latest.current.here;
-      // A Claude on an SSH host names the host's own addresses.
-      if (from?.host && cmd.op === "navigate") cmd = { ...cmd, url: await fromHost(from.host, cmd.url) };
+      // A project on an SSH host keeps its pages to that host's servers: nothing from it reaches the web from here.
+      if (from?.host && (cmd.op === "sign_in" || (cmd.op === "navigate" && asksWeb(cmd.url))))
+        throw new Error(offHost(from.host));
       // The blueprint of the tab's own project, read on the server: no preview is involved.
       if (cmd.op === "blueprint") {
         const a = cmd.args;
@@ -543,7 +531,8 @@ export function Workspace() {
       };
       let handle = previewOf(key);
       if (!handle) {
-        const asked = cmd.op === "navigate" && hostOf(cmd.url) ? (/^https?:/.test(cmd.url) ? cmd.url : `http://${cmd.url}`) : undefined;
+        const named = cmd.op === "navigate" && hostOf(cmd.url) ? (/^https?:/.test(cmd.url) ? cmd.url : `http://${cmd.url}`) : undefined;
+        const asked = named && from?.host ? await fromHost(from.host, named) : named;
         // Anything else to navigate to is a page from the web, which needs no server.
         const web = cmd.op === "sign_in" || (cmd.op === "navigate" && !asked && !cmd.url.trim().startsWith("/"));
         if (!asked && !web && !servers[root] && !projects[root]?.web.length)
@@ -1556,6 +1545,7 @@ export function Workspace() {
               <Preview
                 id={t.key}
                 root={t.cwd}
+                host={t.host}
                 target={servers[t.cwd]}
                 visible={visible}
                 waiting={servers[t.cwd] ? undefined : dev?.run}
@@ -1619,7 +1609,7 @@ export function Workspace() {
           if (t.kind === "blank")
             return (
               <Held key={t.key} slot={slot}>
-                <Preview id={t.key} root={t.cwd} visible={visible} docked={!!t.main} blank />
+                <Preview id={t.key} root={t.cwd} host={t.host} visible={visible} docked={!!t.main} blank />
               </Held>
             );
           if (t.kind !== "shell")

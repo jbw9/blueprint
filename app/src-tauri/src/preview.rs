@@ -65,6 +65,8 @@ struct Proxy {
     port: u16,
     upstream: Arc<Mutex<Upstream>>,
     closed: Arc<AtomicBool>,
+    /// The SSH host of the project it shows (ssh.rs): its page reaches that host's servers and nothing else.
+    host: Option<String>,
 }
 
 #[derive(Default)]
@@ -74,6 +76,11 @@ pub struct Previews {
 }
 
 impl Previews {
+    /// Whether `port` here is a preview of a project on the SSH host `host`.
+    pub fn shows(&self, host: &str, port: u16) -> bool {
+        self.open.lock().unwrap().values().any(|p| p.port == port && p.host.as_deref() == Some(host))
+    }
+
     pub fn close_all(&self) {
         for (_, p) in self.open.lock().unwrap().drain() {
             stop(&p);
@@ -95,16 +102,36 @@ pub struct Opened {
     port: u16,
 }
 
-/// A proxy in front of `target`, on a port of its own.
+/// The server at `target`, for a project on `host` if it is on one: there, only a port forwarded to that host's own (ssh.rs).
+fn upstream(target: &str, host: Option<&str>) -> Result<Upstream, String> {
+    let to = Upstream::parse(target).ok_or_else(|| format!("Not an address the preview can open: {target}"))?;
+    match host {
+        Some(h) if !(loopback(&to.host) && crate::ssh::forwarded(h, to.port)) => {
+            Err(format!("The preview of a project on {h} opens only {h}'s own servers, not {target}"))
+        }
+        _ => Ok(to),
+    }
+}
+
+/// What a page from an SSH host may load: from its own preview and nothing else,
+/// so nothing it runs reaches the web from this computer.
+fn confined(port: u16) -> String {
+    format!(
+        "default-src 'self' 'unsafe-inline' 'unsafe-eval' data: blob: ws://localhost:{port} ws://127.0.0.1:{port}; form-action 'self'; base-uri 'self'"
+    )
+}
+
+/// A proxy in front of `target`, on a port of its own. With `host`, the project is on that SSH host.
 #[tauri::command]
-pub fn preview_open(target: String, previews: tauri::State<Previews>) -> Result<Opened, String> {
-    let upstream = Upstream::parse(&target).ok_or_else(|| format!("Not an address the preview can open: {target}"))?;
+pub fn preview_open(target: String, host: Option<String>, previews: tauri::State<Previews>) -> Result<Opened, String> {
+    let upstream = upstream(&target, host.as_deref())?;
     let listener = TcpListener::bind(("127.0.0.1", 0)).map_err(|e| e.to_string())?;
     let port = listener.local_addr().map_err(|e| e.to_string())?.port();
     // `localhost` may be looked up as ::1 first; the same port there too, if it is free.
     let v6 = TcpListener::bind(("::1", port)).ok();
     let upstream = Arc::new(Mutex::new(upstream));
     let closed = Arc::new(AtomicBool::new(false));
+    let fence = host.is_some();
     for l in std::iter::once(listener).chain(v6) {
         let (upstream, closed) = (upstream.clone(), closed.clone());
         std::thread::spawn(move || {
@@ -115,13 +142,13 @@ pub fn preview_open(target: String, previews: tauri::State<Previews>) -> Result<
                 let Ok(conn) = conn else { continue };
                 let to = upstream.lock().unwrap().clone();
                 std::thread::spawn(move || {
-                    let _ = serve(conn, &to, port);
+                    let _ = serve(conn, &to, port, fence);
                 });
             }
         });
     }
     let id = previews.next.fetch_add(1, Ordering::Relaxed) + 1;
-    previews.open.lock().unwrap().insert(id, Proxy { port, upstream, closed });
+    previews.open.lock().unwrap().insert(id, Proxy { port, upstream, closed, host });
     Ok(Opened { id, port })
 }
 
@@ -129,10 +156,9 @@ pub fn preview_open(target: String, previews: tauri::State<Previews>) -> Result<
 /// and so the page's storage, stay the same when a dev server restarts elsewhere.
 #[tauri::command]
 pub fn preview_target(id: u32, target: String, previews: tauri::State<Previews>) -> Result<(), String> {
-    let upstream = Upstream::parse(&target).ok_or_else(|| format!("Not an address the preview can open: {target}"))?;
     let open = previews.open.lock().unwrap();
     let p = open.get(&id).ok_or("no such preview")?;
-    *p.upstream.lock().unwrap() = upstream;
+    *p.upstream.lock().unwrap() = upstream(&target, p.host.as_deref())?;
     Ok(())
 }
 
@@ -356,7 +382,7 @@ fn write_head(w: &mut impl Write, line: &str, headers: &[(String, String)]) -> s
 }
 
 /// One request from the frame, passed to the dev server and its answer back.
-fn serve(client: TcpStream, to: &Upstream, port: u16) -> std::io::Result<()> {
+fn serve(client: TcpStream, to: &Upstream, port: u16, fence: bool) -> std::io::Result<()> {
     let mut from = BufReader::new(client.try_clone()?);
     let mut client = client;
     let req = read_head(&mut from)?;
@@ -448,6 +474,7 @@ fn serve(client: TcpStream, to: &Upstream, port: u16) -> std::io::Result<()> {
             _ => (k.clone(), v.clone()),
         })
         .chain(std::iter::once(("Connection".to_string(), "close".to_string())))
+        .chain(fence.then(|| ("Content-Security-Policy".to_string(), confined(port))))
         .collect();
 
     if inject {
@@ -583,12 +610,16 @@ mod tests {
     }
 
     fn through(port: u16, request: &str) -> String {
+        through_fenced(port, request, false)
+    }
+
+    fn through_fenced(port: u16, request: &str, fence: bool) -> String {
         let l = TcpListener::bind(("127.0.0.1", 0)).unwrap();
         let me = l.local_addr().unwrap().port();
         let mut c = TcpStream::connect(("127.0.0.1", me)).unwrap();
         let (conn, _) = l.accept().unwrap();
         let to = Upstream { host: "127.0.0.1".into(), port };
-        let h = std::thread::spawn(move || serve(conn, &to, me).unwrap());
+        let h = std::thread::spawn(move || serve(conn, &to, me, fence).unwrap());
         c.write_all(request.replace("{me}", &me.to_string()).as_bytes()).unwrap();
         let mut out = String::new();
         c.read_to_string(&mut out).unwrap();
@@ -611,6 +642,25 @@ mod tests {
         assert!(seen.contains(&format!("Host: 127.0.0.1:{port}")));
         assert!(seen.contains(&format!("Origin: http://127.0.0.1:{port}")));
         assert!(seen.contains("Accept-Encoding: identity") && !seen.contains("gzip"));
+        assert!(!out.to_ascii_lowercase().contains("content-security-policy"));
+    }
+
+    /// A page from a project on an SSH host loads from its own preview alone, whatever the server said.
+    #[test]
+    fn a_page_from_an_ssh_host_reaches_nothing_else() {
+        let (port, _) = server(b"HTTP/1.1 200 OK
+Content-Type: text/html
+Content-Security-Policy: default-src *
+Content-Length: 13
+
+<head></head>");
+        let out = through_fenced(port, "GET / HTTP/1.1
+Host: localhost:{me}
+
+", true);
+        let policies: Vec<&str> = out.lines().filter(|l| l.to_ascii_lowercase().starts_with("content-security-policy:")).collect();
+        assert_eq!(policies.len(), 1);
+        assert!(policies[0].contains("default-src 'self'") && !policies[0].contains('*'));
     }
 
     /// A dev server streams a page: its head at once, the rest as each part of
@@ -633,7 +683,7 @@ mod tests {
         let mut c = TcpStream::connect(("127.0.0.1", me)).unwrap();
         let (conn, _) = l.accept().unwrap();
         let to = Upstream { host: "127.0.0.1".into(), port };
-        let h = std::thread::spawn(move || serve(conn, &to, me).unwrap());
+        let h = std::thread::spawn(move || serve(conn, &to, me, false).unwrap());
         c.write_all(b"GET / HTTP/1.1\r\nHost: localhost\r\n\r\n").unwrap();
         let t0 = std::time::Instant::now();
         let mut first = String::new();

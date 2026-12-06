@@ -498,6 +498,11 @@ static FORWARDS: std::sync::Mutex<Option<std::collections::HashMap<(String, u16)
 /// A port here that reaches `port` on `host` (a dev server there, for the Preview), through the
 /// host's blueprintd and the tunnel to it: no login of its own, and it follows the tunnel through
 /// reconnects. The same port each time it is asked for.
+/// Whether `here` is a port of this computer's that reaches a port on `host` (`forward`).
+pub fn forwarded(host: &str, here: u16) -> bool {
+    FORWARDS.lock().unwrap().as_ref().is_some_and(|f| f.iter().any(|((h, _), p)| h == host && *p == here))
+}
+
 pub fn forward(host: &str, port: u16) -> std::io::Result<u16> {
     let key = (host.to_string(), port);
     if let Some(here) = FORWARDS.lock().unwrap().as_ref().and_then(|f| f.get(&key)) {

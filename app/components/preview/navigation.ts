@@ -3,7 +3,7 @@
 import { invoke } from "@tauri-apps/api/core";
 import { covers, pathOf, toWeb } from "@/components/preview/address";
 import type { Parts } from "@/components/preview/parts";
-import { hostOf } from "@/lib/agent/preview";
+import { fromHost, hostOf, offHost } from "@/lib/agent/preview";
 import { sleep } from "@/lib/client/utils";
 
 let nextView = 1;
@@ -12,6 +12,7 @@ let nextView = 1;
 export function navigation({
   id,
   root,
+  host: sshHost,
   sheet,
   proxy,
   browser,
@@ -60,6 +61,7 @@ export function navigation({
           height: r?.height || 1,
           zoom,
           project: own ? root : null,
+          host: sshHost,
         });
       } catch (e) {
         if (browser.current === opened) browser.current = null;
@@ -93,10 +95,15 @@ export function navigation({
       return arrive(() => go(url));
     }
     const host = hostOf(v);
-    if (!host && !v.startsWith("/")) return arrive(() => go(toWeb(v)));
+    if (!host && !v.startsWith("/")) {
+      if (sshHost) throw new Error(offHost(sshHost));
+      return arrive(() => go(toWeb(v)));
+    }
     if (host && host !== hostOf(server.current ?? "")) {
-      // Another server: this tab follows it (the Preview's proxy effect).
-      return arrive(() => setPointed(/^https?:/.test(v) ? v : `http://${v}`));
+      // Another server: this tab follows it (the Preview's proxy effect). On an SSH host, one there.
+      const url = /^https?:/.test(v) ? v : `http://${v}`;
+      const there = sshHost ? await fromHost(sshHost, url) : url;
+      return arrive(() => setPointed(there));
     }
     // A tab just opened is still opening its proxy.
     for (let i = 0; i < 50 && server.current && !proxy.current; i++) await sleep(100);
