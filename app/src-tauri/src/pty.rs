@@ -167,6 +167,9 @@ fn start(cmd: &mut CommandBuilder, shell: &Shell, login: bool, context: &std::pa
 pub struct Spawned {
     id: u32,
     shell: String,
+    /// On an SSH host, whether its Claude Code was found: here the page looks for it itself.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    claude: Option<bool>,
 }
 
 /// `outline` is the open blueprint's sections, so Claude in this tab can name one it
@@ -269,16 +272,21 @@ pub fn pty_spawn(
             .map_or(0, |s| s.exit_code());
         let _ = on_data.send(InvokeResponseBody::Json(format!(r#"{{"exit":{code}}}"#)));
     });
-    Ok(Spawned { id, shell: shell.name() })
+    Ok(Spawned { id, shell: shell.name(), claude: None })
 }
 
-/// A shell in `cwd` on the SSH host `host`, which the app is connected to (ssh.rs).
+/// A shell in `cwd` on the SSH host `host`, which the app is connected to (ssh.rs). `launch`
+/// names no path: the host's own Claude is found there.
 #[tauri::command]
+#[allow(clippy::too_many_arguments)]
 pub async fn pty_spawn_host(
     host: String,
     cols: u16,
     rows: u16,
     on_data: Channel<InvokeResponseBody>,
+    launch: Option<claude::Launch>,
+    start_claude: bool,
+    resume: Option<String>,
     cwd: Option<String>,
     outline: Option<String>,
     ptys: tauri::State<'_, Ptys>,
@@ -286,10 +294,11 @@ pub async fn pty_spawn_host(
     let remote = crate::ssh::remote(&host).ok_or_else(|| format!("Not connected to {host}."))?;
     let id = ptys.next.fetch_add(1, Ordering::Relaxed) + 1;
     let tabs = ptys.hosted.clone();
-    let shell = tauri::async_runtime::spawn_blocking(move || remote_pty::spawn(remote, id, cols, rows, cwd, outline.as_deref(), remote_pty::sink(on_data), tabs))
+    let start = remote_pty::Start { cols, rows, cwd, outline, launch, start_claude, resume };
+    let started = tauri::async_runtime::spawn_blocking(move || remote_pty::spawn(remote, id, start, remote_pty::sink(on_data), tabs))
         .await
         .map_err(|e| e.to_string())??;
-    Ok(Spawned { id, shell })
+    Ok(Spawned { id, shell: started.shell, claude: Some(started.claude) })
 }
 
 fn with<T>(ptys: &Ptys, id: u32, f: impl FnOnce(&mut Pty) -> std::io::Result<T>) -> Result<T, String> {

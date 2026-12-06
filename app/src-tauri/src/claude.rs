@@ -958,9 +958,18 @@ pub fn host_scripts(at: &HostTab) -> Vec<HostFile> {
     files
 }
 
-/// What `prepare_tab` gives a tab, for one on an SSH host: its environment, which the host's
-/// login environment is under, and the outline it keeps beside the queue.
-pub fn host_tab(at: &HostTab, outline: Option<&str>, tab: u32) -> (Vec<(String, String)>, Vec<HostFile>) {
+impl Launch {
+    /// The same launch, of the Claude at `path` on an SSH host. Never on Blueprint credit: a host's
+    /// Claude is the host's own, on its login and its provider.
+    pub fn on_host(self, path: String) -> Launch {
+        Launch { path, credit: None, ..self }
+    }
+}
+
+/// What `prepare_tab` and `prepare` give a tab, for one on an SSH host: its environment, which the
+/// host's login environment is under, and the files it keeps beside the queue (the outline, and the
+/// conversation it resumes, as `resuming` keeps them).
+pub fn host_tab(at: &HostTab, launch: Option<&Launch>, resume: Option<&str>, outline: Option<&str>, tab: u32) -> (Vec<(String, String)>, Vec<HostFile>) {
     let url = at.mcp.and_then(|p| crate::mcp::url_at(tab, p));
     let mut env: Vec<(String, String)> = vec![
         ("BLUEPRINT_CONTEXT".into(), at.queue.into()),
@@ -977,12 +986,16 @@ pub fn host_tab(at: &HostTab, outline: Option<&str>, tab: u32) -> (Vec<(String, 
         env.push(("BLUEPRINT_MCP_URL".into(), url));
     }
     env.extend(shim_functions());
-    let files = outline
-        .map(str::trim)
-        .filter(|t| !t.is_empty())
-        .map(|t| HostFile { path: format!("{}.blueprint", at.queue), text: format!("{t}\n"), mode: None })
-        .into_iter()
-        .collect();
+    if let Some(launch) = launch {
+        let mcp = at.mcp.and_then(|p| crate::mcp::config_at(tab, p));
+        env.extend(claude_env(launch, mcp).into_iter().map(|(k, v)| (k.to_string(), v)));
+    }
+    let file = |suffix: &str, text: String| HostFile { path: format!("{}{suffix}", at.queue), text, mode: None };
+    let mut files: Vec<HostFile> = outline.map(str::trim).filter(|t| !t.is_empty()).map(|t| file(".blueprint", format!("{t}\n"))).into_iter().collect();
+    if let Some(id) = resume {
+        files.push(file(".resume", id.to_string()));
+        files.push(file(".session", format!("{id}\n")));
+    }
     (env, files)
 }
 
@@ -991,6 +1004,15 @@ pub fn host_tab(at: &HostTab, outline: Option<&str>, tab: u32) -> (Vec<(String, 
 /// preview's tools (mcp.rs).
 pub fn prepare(cmd: &mut CommandBuilder, launch: &Launch, queue: &Path, outline: Option<&str>, tab: u32) -> std::io::Result<PathBuf> {
     let path = prepare_tab(cmd, queue, outline, tab)?;
+    for (k, v) in claude_env(launch, crate::mcp::config(tab)) {
+        cmd.env(k, v);
+    }
+    credit(queue, launch.credit.as_ref())?;
+    Ok(path)
+}
+
+/// What the launcher reads to start `launch`'s Claude, whose preview tools are `mcp`.
+fn claude_env(launch: &Launch, mcp: Option<String>) -> Vec<(&'static str, String)> {
     let hook = |c: &str| serde_json::json!({ "type": "command", "command": c });
     let mut settings = serde_json::json!({
         "hooks": {
@@ -1043,17 +1065,18 @@ pub fn prepare(cmd: &mut CommandBuilder, launch: &Launch, queue: &Path, outline:
             allow.extend(["Skill", "WebSearch", "WebFetch"].map(serde_json::Value::from));
         }
     }
-    cmd.env("BLUEPRINT_CLAUDE_BIN", &launch.path);
-    cmd.env("BLUEPRINT_CLAUDE_SETTINGS", settings.to_string());
-    cmd.env("BLUEPRINT_CLAUDE_SYSTEM", SYSTEM);
-    if let Some(mcp) = crate::mcp::config(tab) {
-        cmd.env("BLUEPRINT_CLAUDE_MCP", mcp);
+    let mut env = vec![
+        ("BLUEPRINT_CLAUDE_BIN", launch.path.clone()),
+        ("BLUEPRINT_CLAUDE_SETTINGS", settings.to_string()),
+        ("BLUEPRINT_CLAUDE_SYSTEM", SYSTEM.to_string()),
+    ];
+    if let Some(mcp) = mcp {
+        env.push(("BLUEPRINT_CLAUDE_MCP", mcp));
     }
     if let Some(m) = launch.model.as_deref().map(str::trim).filter(|m| !m.is_empty()) {
-        cmd.env("BLUEPRINT_CLAUDE_MODEL", m);
+        env.push(("BLUEPRINT_CLAUDE_MODEL", m.to_string()));
     }
-    credit(queue, launch.credit.as_ref())?;
-    Ok(path)
+    env
 }
 
 /// Blueprint credit for this tab's Claude: Bedrock mode against the relay, which signs nothing, so

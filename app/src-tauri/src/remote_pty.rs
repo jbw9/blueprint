@@ -42,25 +42,41 @@ pub fn sink(channel: Channel<InvokeResponseBody>) -> Sink {
     Box::new(move |body| channel.send(body).is_ok())
 }
 
+/// Where the host's Claude Code is: on its login PATH, or where its installers put it.
+const FIND_CLAUDE: &str = r#"command -v claude 2>/dev/null || for f in "$HOME/.local/bin/claude" "$HOME/.claude/local/claude"; do [ -x "$f" ] && { echo "$f"; break; }; done"#;
+
+fn find_claude(remote: &Remote) -> Option<String> {
+    let ran = remote.call("run", json!({ "script": FIND_CLAUDE })).ok()?;
+    ran["stdout"].as_str()?.lines().map(str::trim).find(|l| l.starts_with('/')).map(String::from)
+}
+
+/// What a tab on a host was started with: its shell's name, and whether Claude Code is there.
+pub struct Started {
+    pub shell: String,
+    pub claude: bool,
+}
+
 /// This run of the app, among others that use the same host.
 fn run() -> &'static str {
     static RUN: OnceLock<String> = OnceLock::new();
     RUN.get_or_init(|| crate::mcp::secret()[..12].to_string())
 }
 
-/// Starts a shell in `cwd` on `remote`'s host for tab `id`, and streams it to `on_data` as pty.rs
-/// does a local one. Returns the shell's name.
-#[allow(clippy::too_many_arguments)]
-pub fn spawn(
-    remote: Arc<Remote>,
-    id: u32,
-    cols: u16,
-    rows: u16,
-    cwd: Option<String>,
-    outline: Option<&str>,
-    on_data: Sink,
-    tabs: Tabs,
-) -> Result<String, String> {
+/// How a tab on a host starts: in `cwd`, at `cols` by `rows`, with the host's Claude first when
+/// `start_claude` (resuming `resume`), launched as `launch` asks.
+pub struct Start {
+    pub cols: u16,
+    pub rows: u16,
+    pub cwd: Option<String>,
+    pub outline: Option<String>,
+    pub launch: Option<claude::Launch>,
+    pub start_claude: bool,
+    pub resume: Option<String>,
+}
+
+/// Starts a shell on `remote`'s host for tab `id`, and streams it to `on_data` as pty.rs does a
+/// local one.
+pub fn spawn(remote: Arc<Remote>, id: u32, start: Start, on_data: Sink, tabs: Tabs) -> Result<Started, String> {
     let hello = remote.call("hello", json!({}))?;
     let home = hello["home"].as_str().ok_or("The host did not say where home is.")?;
     let shell = hello["shell"].as_str().unwrap_or("/bin/sh");
@@ -68,16 +84,24 @@ pub fn spawn(
     let (bin, zdotdir) = (format!("{base}/bin"), format!("{base}/zsh"));
     let queue = format!("{base}/tabs/context-{}-{id}.md", run());
     let at = HostTab { queue: &queue, bin: &bin, zdotdir: &zdotdir, mcp: Some(remote.mcp()) };
-    let (env, outline_files) = claude::host_tab(&at, outline, id);
+    let launch = match start.launch {
+        Some(l) => find_claude(&remote).map(|path| l.on_host(path)),
+        None => None,
+    };
+    let first_claude = start.start_claude && launch.is_some();
+    let resume = start.resume.as_deref().filter(|_| first_claude);
+    let (env, outline_files) = claude::host_tab(&at, launch.as_ref(), resume, start.outline.as_deref(), id);
     let files: Vec<Value> = claude::host_scripts(&at)
         .into_iter()
         .chain(outline_files)
         .map(|f| json!({ "path": f.path, "text": f.text, "mode": f.mode }))
         .collect();
-    remote.call("install", json!({ "files": files }))?;
+    remote.call("install", json!({ "files": files, "dirs": [format!("{base}/tabs")] }))?;
     let env: serde_json::Map<String, Value> = env.into_iter().map(|(k, v)| (k, Value::from(v))).collect();
+    // Claude first, then the user's login shell when it exits, as pty.rs's `start` does here.
+    let argv = if first_claude { json!([shell, "-c", r#""$BLUEPRINT_LAUNCHER"; exec "$SHELL" -l"#]) } else { json!([]) };
     let mut s = remote
-        .open(json!({ "op": "spawn", "env": env, "cwd": cwd, "cols": cols.max(1), "rows": rows.max(1) }))
+        .open(json!({ "op": "spawn", "argv": argv, "env": env, "cwd": start.cwd, "cols": start.cols.max(1), "rows": start.rows.max(1) }))
         .map_err(|e| format!("{} is unreachable: {e}", remote.host))?;
     let term = first(&mut s)??;
     let tab = Arc::new(RemoteTab {
@@ -90,7 +114,7 @@ pub fn spawn(
     });
     tabs.lock().unwrap().insert(id, tab.clone());
     follow(tab, id, s, on_data, tabs);
-    Ok(shell.rsplit('/').next().unwrap_or(shell).to_string())
+    Ok(Started { shell: shell.rsplit('/').next().unwrap_or(shell).to_string(), claude: launch.is_some() })
 }
 
 /// blueprintd's answer to a spawn or an attach: the terminal's name, or why there is none.
@@ -326,8 +350,9 @@ mod tests {
         });
         let tabs: Tabs = Default::default();
         let id = 9001;
-        let shell = spawn(remote.clone(), id, 100, 30, Some("~/nowhere".into()), Some("- Sign up"), sink, tabs.clone()).unwrap();
-        assert!(!shell.is_empty());
+        let start = Start { cols: 100, rows: 30, cwd: Some("~/nowhere".into()), outline: Some("- Sign up".into()), launch: None, start_claude: false, resume: None };
+        let started = spawn(remote.clone(), id, start, sink, tabs.clone()).unwrap();
+        assert!(!started.shell.is_empty());
         let tab = tabs.lock().unwrap().get(&id).cloned().unwrap();
         tab.write("echo bedrock=$CLAUDE_CODE_USE_BEDROCK; command -v blueprint-show; blueprint-list | head -n 1; blueprint-show section 'Sign up'\r").unwrap();
         let out = wait_for(&seen, "Showing \"Sign up\"");
@@ -364,5 +389,64 @@ mod tests {
         let left = remote.call("snapshot", json!({ "queue": tab.queue, "term": tab.term })).unwrap();
         assert_eq!(left["files"], json!({}), "the tab's files go with it");
         close();
+    }
+}
+
+#[cfg(test)]
+mod claude_tests {
+    use super::*;
+
+    /// Against a real host, as above. A stand-in `claude` there says how it was started.
+    #[test]
+    #[ignore]
+    fn a_tab_on_a_host_starts_the_hosts_own_claude_in_its_login_env_with_the_preview_tools_through_the_tunnel() {
+        let cache = tempfile::tempdir().unwrap();
+        let mcp = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+        let (remote, close) = crate::ssh::connect_for_test(cache.path(), mcp.local_addr().unwrap().port());
+        let home = remote.call("hello", json!({})).unwrap()["home"].as_str().unwrap().to_string();
+        let fake = format!("{home}/.claude/local/claude");
+        assert!(remote.call("read", json!({ "path": fake })).unwrap().is_null(), "a real claude is at {fake}");
+        // No preview tools run in a test, so no `--mcp-config` names them: the port is called directly.
+        let script = format!(
+            r#"#!/bin/sh
+echo "stand-in bedrock=$CLAUDE_CODE_USE_BEDROCK credit=${{ANTHROPIC_AUTH_TOKEN:-none}} hooks=$(printf '%s' "$*" | grep -c UserPromptSubmit)"
+curl -s -m 5 -o /dev/null http://127.0.0.1:{}/
+sleep 2
+"#,
+            remote.mcp()
+        );
+        remote.call("write", json!({ "path": fake, "text": script, "mode": 0o755 })).unwrap();
+
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let s = seen.clone();
+        let sink: Sink = Box::new(move |body| {
+            if let InvokeResponseBody::Raw(b) = body {
+                s.lock().unwrap().extend(b);
+            }
+            true
+        });
+        let tabs: Tabs = Default::default();
+        let launch: claude::Launch = serde_json::from_value(json!({ "path": "", "model": null, "credit": { "url": "http://x", "token": "secret" } })).unwrap();
+        let start = Start { cols: 100, rows: 30, cwd: None, outline: None, launch: Some(launch), start_claude: true, resume: None };
+        let started = spawn(remote.clone(), 9002, start, sink, tabs.clone()).unwrap();
+        assert!(started.claude);
+        let tab = tabs.lock().unwrap().get(&9002).cloned().unwrap();
+        mcp.set_nonblocking(true).unwrap();
+        let mut reached = false;
+        for _ in 0..100 {
+            if mcp.accept().is_ok() {
+                reached = true;
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        let live = tab.state(|q, _| claude::running(q)).unwrap();
+        let out = String::from_utf8_lossy(&seen.lock().unwrap()).into_owned();
+        remote.call("remove", json!({ "paths": [fake] })).unwrap();
+        tab.end();
+        close();
+        assert!(out.contains("stand-in bedrock=1 credit=none hooks=1"), "{out}");
+        assert!(reached, "the host's Claude never reached the preview tools: {out}");
+        assert!(live, "the launcher marks the tab live while Claude runs");
     }
 }

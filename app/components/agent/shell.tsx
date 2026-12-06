@@ -294,15 +294,20 @@ export function Shell({
 
     (async () => {
       // Every tab can run Claude, so it is looked for every time; without it
-      // the tab is still a shell.
+      // the tab is still a shell. On an SSH host, the host finds its own as the tab starts,
+      // and it runs on the host's own login: never Blueprint credit.
       const { claudePath, model, voice, research } = readSettings();
       const found = sshHost ? null : await findClaude(claudePath);
       if (gone) return;
-      handlers.current.onClaude?.(!!found);
+      if (!sshHost) handlers.current.onClaude?.(!!found);
       const credit = found ? await creditRelay() : null;
       if (gone) return;
       handlers.current.onCredit?.(!!credit);
-      const launch = found ? { path: found.path, model: model || null, voice, research, credit } : null;
+      const launch = sshHost
+        ? { path: "", model: model || null, voice, research, credit: null }
+        : found
+          ? { path: found.path, model: model || null, voice, research, credit }
+          : null;
       // xterm measures one glyph to size every cell, so it needs the face's
       // name (not a var()) and the face itself loaded: measured against the
       // fallback, the real font lands in cells of the wrong width once it
@@ -419,15 +424,18 @@ export function Shell({
       };
       try {
         const spawned = sshHost
-          ? await invoke<{ id: number; shell: string }>("pty_spawn_host", {
+          ? await invoke<{ id: number; shell: string; claude?: boolean }>("pty_spawn_host", {
               host: sshHost,
               cols: term.cols,
               rows: term.rows,
               onData: out,
+              launch,
+              startClaude,
+              resume: resume ?? null,
               cwd: cwd ?? null,
               outline: outline(sections.current),
             })
-          : await invoke<{ id: number; shell: string }>("pty_spawn", {
+          : await invoke<{ id: number; shell: string; claude?: boolean }>("pty_spawn", {
               cols: term.cols,
               rows: term.rows,
               onData: out,
@@ -447,6 +455,7 @@ export function Shell({
         if (early.length) void invoke("pty_write", { id, data: early.join("") });
         // Typed ahead: the terminal holds it until the shell is ready to read.
         if (run) void invoke("pty_write", { id, data: `${run}\r` });
+        if (spawned.claude !== undefined) handlers.current.onClaude?.(spawned.claude);
         handlers.current.onTitle?.(spawned.shell);
         handlers.current.onSpawn?.(spawned.id);
         const read = (all?: boolean) => {
