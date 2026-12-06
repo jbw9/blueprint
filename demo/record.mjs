@@ -7,7 +7,7 @@ import { fileURLToPath } from "node:url";
 const here = dirname(fileURLToPath(import.meta.url));
 const out = join(here, "overview.gif");
 const exe = process.env.BLUEPRINT_EXE ?? join(process.env.LOCALAPPDATA ?? "", "Programs", "Blueprint", "blueprint.exe");
-const project = process.env.BLUEPRINT_DEMO_PROJECT ?? "understand-slop";
+const project = process.env.BLUEPRINT_DEMO_PROJECT ?? "blueprint";
 const theme = process.env.BLUEPRINT_DEMO_THEME ?? "dark";
 const port = 9333;
 
