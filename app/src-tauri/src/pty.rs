@@ -381,10 +381,11 @@ pub async fn pty_which(names: Vec<String>) -> Vec<String> {
     which(names)
 }
 
-/// `command` with `name` set to `value` for it, in a new tab's shell's own words.
+/// `command` with `name` set to `value` for it, in a new tab's shell's own words: on an SSH
+/// `host`, a POSIX shell's.
 #[tauri::command]
-pub fn pty_with_env(name: String, value: String, command: String) -> String {
-    let syntax = Syntax::of_tabs();
+pub fn pty_with_env(name: String, value: String, command: String, host: Option<String>) -> String {
+    let syntax = if host.is_some() { Syntax::Posix } else { Syntax::of_tabs() };
     syntax.all(&[syntax.set(&name, &value), command])
 }
 

@@ -492,6 +492,62 @@ pub fn connect(install: &Install, host: &str) -> Result<std::sync::Arc<Remote>, 
 }
 
 /// Where this app's server finds the host's tunnel and token (lib/server/hosts.ts's hosts.json).
+/// Ports here that reach a port on a host, by host and port there.
+static FORWARDS: std::sync::Mutex<Option<std::collections::HashMap<(String, u16), u16>>> = std::sync::Mutex::new(None);
+
+/// A port here that reaches `port` on `host` (a dev server there, for the Preview), through the
+/// host's blueprintd and the tunnel to it: no login of its own, and it follows the tunnel through
+/// reconnects. The same port each time it is asked for.
+pub fn forward(host: &str, port: u16) -> std::io::Result<u16> {
+    let key = (host.to_string(), port);
+    if let Some(here) = FORWARDS.lock().unwrap().as_ref().and_then(|f| f.get(&key)) {
+        return Ok(*here);
+    }
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let here = listener.local_addr()?.port();
+    FORWARDS.lock().unwrap().get_or_insert_with(Default::default).insert(key, here);
+    let host = host.to_string();
+    std::thread::spawn(move || {
+        for conn in listener.incoming().flatten() {
+            let host = host.clone();
+            std::thread::spawn(move || {
+                let _ = carry(conn, &host, port);
+            });
+        }
+    });
+    Ok(here)
+}
+
+/// One connection to a forwarded port, carried both ways until either side ends it.
+fn carry(local: std::net::TcpStream, host: &str, port: u16) -> std::io::Result<()> {
+    use std::net::Shutdown;
+    let r = remote(host).ok_or_else(|| std::io::Error::other(format!("Not connected to {host}.")))?;
+    let mut there = r.open(serde_json::json!({ "op": "connect", "port": port }))?;
+    there.set_read_timeout(Some(std::time::Duration::from_secs(10)))?;
+    let (_, body) = read_frame(&mut there)?;
+    there.set_read_timeout(None)?;
+    let answer: serde_json::Value = serde_json::from_slice(&body).map_err(std::io::Error::other)?;
+    if answer["ok"] != true {
+        return Err(std::io::Error::other(answer["error"].as_str().unwrap_or("refused").to_string()));
+    }
+    local.set_nodelay(true)?;
+    let (mut up_from, mut up_to) = (local.try_clone()?, there.try_clone()?);
+    let up = std::thread::spawn(move || {
+        let _ = std::io::copy(&mut up_from, &mut up_to);
+        let _ = up_to.shutdown(Shutdown::Write);
+    });
+    let (mut down_from, mut down_to) = (there, local);
+    let _ = std::io::copy(&mut down_from, &mut down_to);
+    let _ = down_to.shutdown(Shutdown::Write);
+    let _ = up.join();
+    Ok(())
+}
+
+#[tauri::command]
+pub async fn ssh_forward(host: String, port: u16) -> Result<u16, String> {
+    tauri::async_runtime::spawn_blocking(move || forward(&host, port)).await.map_err(|e| e.to_string())?.map_err(|e| e.to_string())
+}
+
 /// No host is connected as the app starts: the tunnels a run before kept in hosts.json are gone,
 /// and the page asks to connect again rather than calling a port nobody listens on.
 pub fn forget_links(app: &tauri::AppHandle) {

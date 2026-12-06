@@ -97,6 +97,19 @@ let nextKey = 1;
 const CARRY_ON = "Blueprint credit ran out partway through. You're on my own Claude Code now: carry on where you left off.";
 
 
+/** `url` as this computer reaches it, for a Claude on the SSH host `host`: its localhost is the host's,
+ * reached through a port here (src-tauri/src/ssh.rs). Any other address is the web's, the same from both. */
+async function fromHost(host: string, url: string): Promise<string> {
+  const local = /^(localhost|127\.0\.0\.1|\[::1\])(:\d+)?(\/|$)/;
+  const full = /^https?:\/\//.test(url) ? url : local.test(url) ? `http://${url}` : null;
+  if (!full) return url;
+  const at = new URL(full);
+  if (!local.test(at.host) || !at.port) return url;
+  at.port = String(await invoke<number>("ssh_forward", { host, port: Number(at.port) }));
+  at.hostname = "localhost";
+  return at.toString();
+}
+
 export function Workspace() {
   const blueprint = useBlueprint();
   const here = blueprint.RUN.root ?? "";
@@ -271,6 +284,8 @@ export function Workspace() {
    * Not over an address something else pointed the Preview at.
    */
   const starting = useRef(new Set<string>());
+  /** The SSH host each project opened here is on, by its root; none for this computer's. */
+  const sshHostOf = useRef<Record<string, string | undefined>>({});
   const startDev = useCallback(
     (root: string, dir?: string, force?: boolean, port?: number) => {
       const sites = projectsNow.current[root]?.web ?? [];
@@ -282,12 +297,13 @@ export function Workspace() {
       // On a port of its own, for a server whose usual one another project holds:
       // PORT is what most dev servers listen on when it is set.
       const open = (run: string) => add(null, { run, dev: true, site: site.dir, label: "dev server", cwd: root });
-      const withPort = (n: number) => invoke<string>("pty_with_env", { name: "PORT", value: String(n), command: site.run }).then(open);
+      const host = sshHostOf.current[root] ?? null;
+      const withPort = (n: number) => invoke<string>("pty_with_env", { name: "PORT", value: String(n), command: site.run, host }).then(open);
       if (port !== undefined) return void withPort(port);
       const slot = `${root}|${site.dir}`;
       if (starting.current.has(slot)) return;
       starting.current.add(slot);
-      void claimPort(root, site.dir, (n) => invoke<boolean>("port_free", { port: n }).catch(() => true))
+      void claimPort(root, site.dir, (n) => invoke<boolean>("port_free", { port: n, host }).catch(() => true))
         .then((n) => (n === undefined ? open(site.run) : withPort(n)))
         .finally(() => starting.current.delete(slot));
     },
@@ -380,7 +396,9 @@ export function Workspace() {
     if (!desktop || !here || launched.current.has(here)) return;
     launched.current.add(here);
     const root = here;
-    invoke<Project>("project_detect", { root })
+    const host = currentHost();
+    sshHostOf.current[root] = host;
+    invoke<Project>("project_detect", { root, host: host ?? null })
       .then((p) => {
         projectsNow.current = { ...projectsNow.current, [root]: p };
         setProjects((all) => ({ ...all, [root]: p }));
@@ -427,7 +445,21 @@ export function Workspace() {
     (tails.current as Record<number, string | null>)[t.key] = null;
     if (taken) return void portTaken(t, taken);
     moved.current.delete(t.cwd);
-    setServers((all) => ({ ...all, [t.cwd]: url }));
+    void serve(t, url);
+  };
+  /** The Preview shows the dev server at `url`: on an SSH host, through a port here that reaches it (src-tauri/src/ssh.rs). */
+  const serve = async (t: Tab, url: string) => {
+    let shown = url;
+    if (t.host) {
+      const at = new URL(url);
+      const port = Number(at.port || (at.protocol === "https:" ? 443 : 80));
+      const here = await invoke<number>("ssh_forward", { host: t.host, port }).catch(() => null);
+      if (here === null) return;
+      at.hostname = "localhost";
+      at.port = String(here);
+      shown = at.toString();
+    }
+    setServers((all) => ({ ...all, [t.cwd]: shown }));
     preview(t.cwd, undefined, !mayShow(t.cwd, previewTab(t.cwd)?.key));
   };
   // Projects whose dev server was started again on a port of its own, once:
@@ -439,14 +471,12 @@ export function Workspace() {
    * way this tab is kept past its exit so its error can be read. */
   const portTaken = async (t: Tab, url: string) => {
     borrowed.current.add(t.key);
-    const owner = await invoke<string | null>("port_owner", { port: +new URL(url).port }).catch(() => null);
-    if (owner === null || owner === t.cwd || owner.startsWith(`${t.cwd}/`) || owner.startsWith(`${t.cwd}\\`)) {
-      setServers((all) => ({ ...all, [t.cwd]: url }));
-      return preview(t.cwd, undefined, !mayShow(t.cwd, previewTab(t.cwd)?.key));
-    }
+    // Who serves a port on an SSH host is not asked: that one is taken for this project's.
+    const owner = t.host ? null : await invoke<string | null>("port_owner", { port: +new URL(url).port }).catch(() => null);
+    if (owner === null || owner === t.cwd || owner.startsWith(`${t.cwd}/`) || owner.startsWith(`${t.cwd}\\`)) return serve(t, url);
     if (moved.current.has(t.cwd)) return;
     moved.current.add(t.cwd);
-    const port = await invoke<number>("free_port").catch(() => undefined);
+    const port = await invoke<number>("free_port", { host: t.host ?? null }).catch(() => undefined);
     if (port === undefined) return;
     close(t.key);
     startDev(t.cwd, t.site, true, port);
@@ -460,7 +490,10 @@ export function Workspace() {
     // Id 0 is the app's own call (a `web` act), which nobody waits on.
     const reply = (ok: boolean, value: unknown) => id && void invoke("preview_reply", { id, ok, value });
     try {
-      const root = tabsNow.current.find((x) => x.pty === tab)?.cwd ?? latest.current.here;
+      const from = tabsNow.current.find((x) => x.pty === tab);
+      const root = from?.cwd ?? latest.current.here;
+      // A Claude on an SSH host names the host's own addresses.
+      if (from?.host && cmd.op === "navigate") cmd = { ...cmd, url: await fromHost(from.host, cmd.url) };
       // The blueprint of the tab's own project, read on the server: no preview is involved.
       if (cmd.op === "blueprint") {
         const a = cmd.args;
@@ -469,7 +502,7 @@ export function Workspace() {
         if (a.name !== undefined) q.set("name", String(a.name));
         if (a.file !== undefined) q.set("file", String(a.file));
         if (a.line !== undefined) q.set("line", String(a.line));
-        const r = (await apiFetch(`/api/lookup?${q}`).then((x) => x.json())) as { text: string };
+        const r = (await apiFetch(`/api/lookup?${q}`, undefined, from ? (from.host ?? null) : undefined).then((x) => x.json())) as { text: string };
         return reply(true, r.text);
       }
       if (cmd.op === "terminal") return reply(true, terminal(root, tab, cmd.args));

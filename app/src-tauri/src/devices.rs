@@ -73,14 +73,13 @@ fn manager(root: &Path) -> (&'static str, &'static str) {
 ///
 /// A folder with no such script but an `index.html` is a plain site, served
 /// as files on a free port by the Python every Mac and most machines have.
-fn site(dir: &Path, root: &Path, syntax: Syntax) -> Option<(u8, String)> {
+fn site(dir: &Path, root: &Path, syntax: Syntax, python: &str) -> Option<(u8, String)> {
     if let Some((script, start)) = served(dir, root, syntax) {
         return Some((if script == "start" { 1 } else { 0 }, start));
     }
     if !dir.join("index.html").is_file() {
         return None;
     }
-    let python = if cfg!(windows) { "python" } else { "python3" };
     Some((2, format!("{python} -m http.server 0 --bind 127.0.0.1")))
 }
 
@@ -97,8 +96,8 @@ pub struct Site {
 /// own (an app beside its landing page, a monorepo) has each folder a level
 /// or two down that is one: a `dev` script first, then a `start`, then plain
 /// files, and among those the order of `NESTED`, then the alphabet's.
-fn sites(root: &Path, syntax: Syntax) -> Vec<Site> {
-    if let Some((_, run)) = site(root, root, syntax) {
+fn sites(root: &Path, syntax: Syntax, python: &str) -> Vec<Site> {
+    if let Some((_, run)) = site(root, root, syntax, python) {
         return vec![Site { dir: String::new(), run }];
     }
     let inside = |d: &Path| -> Vec<PathBuf> {
@@ -119,7 +118,7 @@ fn sites(root: &Path, syntax: Syntax) -> Vec<Site> {
     let mut found: Vec<(u8, usize, Site)> = dirs
         .into_iter()
         .filter_map(|d| {
-            let (rank, start) = site(&d, root, syntax)?;
+            let (rank, start) = site(&d, root, syntax, python)?;
             let dir = d.strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
             let named = NESTED.iter().position(|n| *n == dir).unwrap_or(NESTED.len());
             Some((rank, named, Site { run: syntax.all(&[format!("cd {}", syntax.quote(&dir)), start]), dir }))
@@ -184,16 +183,48 @@ pub struct Project {
     ios: bool,
 }
 
+/// The project at `root`: on this computer, or on the SSH host `host`.
 #[tauri::command]
-pub fn project_detect(root: String) -> Project {
-    detect_in(PathBuf::from(root), Syntax::of_tabs())
+pub async fn project_detect(root: String, host: Option<String>) -> Project {
+    let Some(host) = host else {
+        return detect_in(PathBuf::from(root), Syntax::of_tabs());
+    };
+    let none = || Project { web: Vec::new(), android: false, ios: false };
+    tauri::async_runtime::spawn_blocking(move || detect_on(&host, &root)).await.ok().flatten().unwrap_or_else(none)
+}
+
+/// What detection reads of a folder: whether it is a web app, and how it is started.
+const MARKS: [&str; 8] = ["package.json", "index.html", "pnpm-lock.yaml", "yarn.lock", "bun.lockb", "bun.lock", "package-lock.json", "pubspec.yaml"];
+
+/// A project on an SSH host, its web apps found as `detect_in` finds them here: from a copy of what
+/// it reads (the folders, their package.json, which of `MARKS` are there), started by the host's
+/// POSIX shell. Its phones are this computer's to run, never the host's.
+fn detect_on(host: &str, root: &str) -> Option<Project> {
+    let remote = crate::ssh::remote(host)?;
+    let layout = remote
+        .call("layout", serde_json::json!({ "root": root, "skip": SKIP, "groups": ["apps", "packages"], "marks": MARKS }))
+        .ok()?;
+    let mirror = std::env::temp_dir().join("blueprint").join(format!("layout-{}", crate::mcp::secret()));
+    let copy = || -> std::io::Result<()> {
+        for d in layout["dirs"].as_array().into_iter().flatten().filter_map(|d| d.as_str()) {
+            std::fs::create_dir_all(mirror.join(d))?;
+        }
+        for (f, text) in layout["files"].as_object().into_iter().flatten() {
+            std::fs::write(mirror.join(f), text.as_str().unwrap_or_default())?;
+        }
+        Ok(())
+    };
+    let copied = std::fs::create_dir_all(&mirror).and_then(|()| copy());
+    let web = copied.is_ok().then(|| sites(&mirror, Syntax::Posix, "python3"));
+    let _ = std::fs::remove_dir_all(&mirror);
+    Some(Project { web: web?, android: false, ios: false })
 }
 
 fn detect_in(root: PathBuf, syntax: Syntax) -> Project {
     // An Expo app can make either native project when asked, so it has both.
     let expo = kind(&root) == Kind::Expo;
     Project {
-        web: sites(&root, syntax),
+        web: sites(&root, syntax, if cfg!(windows) { "python" } else { "python3" }),
         android: expo || android_dir(&root).is_some(),
         ios: expo || ios_dir(&root).is_some(),
     }

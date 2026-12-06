@@ -7,13 +7,15 @@
  * so their Claude Code, its login and its provider (Bedrock included) are the ones that run.
  *
  * Wire, on the pty port: frames of [kind u8][length u32 BE][payload], kind 1 JSON, 2 raw bytes. A
- * connection's first frame is JSON with the token and an `op`: `spawn`, `attach` or `call`.
+ * connection's first frame is JSON with the token and an `op`: `spawn`, `attach` or `call`; or
+ * `connect`, after whose answer the connection carries a port of this host's, raw (a dev server's,
+ * for the app's Preview).
  */
 import { spawn, spawnSync } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createRequire } from "node:module";
-import { createServer, type Server, type Socket } from "node:net";
+import { connect, createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 
@@ -171,6 +173,44 @@ function pastedImage(cwd: string, session: string | null, n: string): string | n
 
 /** One-shot requests from the app: a tab's state files, and short commands in the login env. */
 const calls: Record<string, (a: Record<string, unknown>) => unknown> = {
+  /** What src-tauri/src/devices.rs reads to find a project's web apps: its folders a level or two
+   * down (not `skip`), each one's `marks` that are there (package.json with its text), and whether
+   * each has node_modules. Paths are from `root`, with `/`. */
+  layout: ({ root, skip, groups, marks }) => {
+    const top = String(root);
+    const skipped = new Set(skip as string[]);
+    const sub = (rel: string) => {
+      try {
+        return readdirSync(join(top, rel), { withFileTypes: true })
+          .filter((d) => d.isDirectory() && !d.name.startsWith(".") && !skipped.has(d.name))
+          .map((d) => (rel ? `${rel}/${d.name}` : d.name));
+      } catch {
+        return [];
+      }
+    };
+    const folders = ["", ...sub(""), ...(groups as string[]).flatMap((g) => sub(g))];
+    const dirs: string[] = [];
+    const files: Record<string, string> = {};
+    for (const rel of folders) {
+      if (rel) dirs.push(rel);
+      if (existsSync(join(top, rel, "node_modules"))) dirs.push(rel ? `${rel}/node_modules` : "node_modules");
+      for (const m of marks as string[]) {
+        const at = join(top, rel, m);
+        if (!existsSync(at)) continue;
+        files[rel ? `${rel}/${m}` : m] = m === "package.json" ? readFileSync(at, "utf8") : "";
+      }
+    }
+    return { dirs, files };
+  },
+  /** Whether nothing serves `port` here yet, as src-tauri/src/preview.rs asks of this computer. */
+  portFree: async ({ port }) => {
+    const s = createServer();
+    return new Promise((done) => {
+      s.once("error", () => done(false));
+      s.listen(Number(port), "127.0.0.1", () => s.close(() => done(true)));
+    });
+  },
+  freePort: () => freePort(),
   hello: () => ({ version: VERSION, home: homedir(), shell: LOGIN.SHELL ?? null, run: RUN }),
   /** A tab's files, by their suffix after the queue's name, and whether a program is in front of its shell. */
   snapshot: ({ queue, term }) => {
@@ -307,17 +347,38 @@ function serve(token: string): Server {
       if (m.op === "attach") return watch(String(m.id), socket);
       if (m.op === "call") {
         socket.setNoDelay(true);
-        const answer = (raw: Record<string, unknown>) => {
+        const answer = async (raw: Record<string, unknown>) => {
           const fn = calls[String(raw.fn)];
           try {
             if (!fn) throw new Error(`No call ${String(raw.fn)}`);
-            return { seq: raw.seq, value: fn((raw.args ?? {}) as Record<string, unknown>) ?? null };
+            return { seq: raw.seq, value: (await fn((raw.args ?? {}) as Record<string, unknown>)) ?? null };
           } catch (e) {
             return { seq: raw.seq, error: e instanceof Error ? e.message : String(e) };
           }
         };
-        socket.write(json(answer(m)));
-        frames(socket, (k, b) => k === 1 && socket.write(json(answer(JSON.parse(b.toString("utf8"))))));
+        // One at a time, in order: the app waits on each answer before it asks again.
+        let queue = answer(m).then((a) => void socket.write(json(a)));
+        frames(socket, (k, b) => {
+          if (k === 1) queue = queue.then(() => answer(JSON.parse(b.toString("utf8")))).then((a) => void socket.write(json(a)));
+        });
+        return;
+      }
+      if (m.op === "connect") {
+        // A dev server started on `localhost` may listen on IPv6 alone.
+        const reach = (hosts: string[]) => {
+          const target = connect(Number(m.port), hosts[0]);
+          let open = false;
+          target.once("connect", () => {
+            open = true;
+            socket.write(json({ ok: true }));
+            socket.pipe(target);
+            target.pipe(socket);
+          });
+          target.on("error", (e) => (open ? socket.destroy() : hosts.length > 1 ? reach(hosts.slice(1)) : socket.end(json({ error: e.message }))));
+          socket.on("close", () => target.destroy());
+        };
+        socket.on("error", () => socket.destroy());
+        reach(["127.0.0.1", "::1"]);
         return;
       }
       socket.end(json({ error: `No op ${String(m.op)}` }));

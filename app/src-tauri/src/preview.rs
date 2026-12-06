@@ -190,7 +190,20 @@ pub fn port_owner(port: u16) -> Option<String> {
 /// Whether nothing on this machine serves `port`, on either loopback address
 /// (a machine without IPv6 has no second address to be taken).
 #[tauri::command]
-pub fn port_free(port: u16) -> bool {
+pub async fn port_free(port: u16, host: Option<String>) -> bool {
+    if let Some(host) = host {
+        return on_host(host, move |r| r.call("portFree", serde_json::json!({ "port": port }))).await.ok().and_then(|v| v.as_bool()).unwrap_or(true);
+    }
+    free_here(port)
+}
+
+/// A call to `host`'s blueprintd, off the main thread.
+async fn on_host<T: Send + 'static>(host: String, f: impl FnOnce(&crate::ssh::Remote) -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    let remote = crate::ssh::remote(&host).ok_or_else(|| format!("Not connected to {host}."))?;
+    tauri::async_runtime::spawn_blocking(move || f(&remote)).await.map_err(|e| e.to_string())?
+}
+
+fn free_here(port: u16) -> bool {
     let free = |host: &str| match TcpListener::bind((host, port)) {
         Ok(_) => true,
         Err(e) => e.kind() != std::io::ErrorKind::AddrInUse && e.kind() != std::io::ErrorKind::PermissionDenied,
@@ -198,9 +211,13 @@ pub fn port_free(port: u16) -> bool {
     free("127.0.0.1") && free("::1")
 }
 
-/// A port nothing on this machine is serving, for a dev server whose own is taken.
+/// A port nothing on this machine (or on `host`) is serving, for a dev server whose own is taken.
 #[tauri::command]
-pub fn free_port() -> Result<u16, String> {
+pub async fn free_port(host: Option<String>) -> Result<u16, String> {
+    if let Some(host) = host {
+        let port = on_host(host, |r| r.call("freePort", serde_json::json!({}))).await?;
+        return port.as_u64().and_then(|p| u16::try_from(p).ok()).ok_or_else(|| "The host gave no port.".into());
+    }
     Ok(TcpListener::bind(("127.0.0.1", 0)).and_then(|l| l.local_addr()).map_err(|e| e.to_string())?.port())
 }
 
