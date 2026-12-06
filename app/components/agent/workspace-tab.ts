@@ -15,6 +15,8 @@ export interface Tab {
   title: string;
   /** The checkout it was opened in: which project's tab it is. */
   cwd: string;
+  /** The SSH host that checkout is on, where its shell runs (src-tauri/src/remote_pty.rs). */
+  host?: string;
   /** The pty behind it, once started. */
   pty?: number;
   /** An agent is running in it through the app's launcher, able to take picks. */

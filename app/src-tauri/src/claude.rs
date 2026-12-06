@@ -408,7 +408,6 @@ if not defined BLUEPRINT_BASH (\r\n\
 /// first would otherwise find the real `claude`, and a `claude` typed in the tab
 /// would run without the hooks (no plan tab, no status, no blueprint context).
 /// Each file loads the user's own from where zsh would have read it.
-#[cfg(unix)]
 const ZSHENV: &str = r#"# Blueprint's zsh startup (src-tauri/src/claude.rs).
 _blueprint_dot=$ZDOTDIR
 ZDOTDIR=${BLUEPRINT_ZDOTDIR:-$HOME}
@@ -420,7 +419,6 @@ unset _blueprint_dot
 "#;
 /// Read by a login zsh (every tab on macOS) between .zshenv and .zshrc. The
 /// re-prepend matters for `zsh -l -c`, which reads no .zshrc.
-#[cfg(unix)]
 const ZPROFILE: &str = r#"# Blueprint's zsh startup (src-tauri/src/claude.rs).
 _blueprint_dot=$ZDOTDIR
 ZDOTDIR=$BLUEPRINT_ZDOTDIR
@@ -429,7 +427,6 @@ ZDOTDIR=$_blueprint_dot
 unset _blueprint_dot
 [ -n "$BLUEPRINT_BIN" ] && PATH="$BLUEPRINT_BIN:$PATH"
 "#;
-#[cfg(unix)]
 const ZSHRC: &str = r#"# Blueprint's zsh startup (src-tauri/src/claude.rs).
 ZDOTDIR=$BLUEPRINT_ZDOTDIR
 [ "$ZDOTDIR" = "$HOME" ] && unset ZDOTDIR
@@ -803,25 +800,19 @@ pub fn status_of(queue: &Path) -> Option<String> {
 /// an upgrade of the app replaces old ones.
 fn launcher() -> std::io::Result<PathBuf> {
     let dir = std::env::temp_dir().join("blueprint").join("bin");
-    install(&dir.join("blueprint-fix"), FIX)?;
-    install(&dir.join("blueprint-show"), SHOW)?;
-    install(&dir.join("blueprint-list"), LIST)?;
-    install(&dir.join("blueprint-plan-step"), STEP)?;
-    install(&dir.join("blueprint-terminal"), TERMINAL)?;
+    for (name, text) in scripts() {
+        install(&dir.join(name), text)?;
+    }
     crate::agents::install(&dir)?;
+    #[cfg(not(windows))]
     let path = dir.join("blueprint-claude");
-    install(&path, LAUNCHER)?;
-    install(&dir.join("claude"), CLAUDE_SHIM)?;
-    install(&dir.join("claude-code"), PLAIN)?;
     #[cfg(windows)]
     install(&dir.join("claude.cmd"), CLAUDE_CMD)?;
     #[cfg(windows)]
     install(&dir.join("claude-code.cmd"), PLAIN_CMD)?;
     #[cfg(unix)]
-    {
-        install(&zdotdir().join(".zshenv"), ZSHENV)?;
-        install(&zdotdir().join(".zprofile"), ZPROFILE)?;
-        install(&zdotdir().join(".zshrc"), ZSHRC)?;
+    for (name, text) in zsh_scripts() {
+        install(&zdotdir().join(name), text)?;
     }
     #[cfg(windows)]
     let path = {
@@ -830,6 +821,25 @@ fn launcher() -> std::io::Result<PathBuf> {
         cmd
     };
     Ok(path)
+}
+
+/// Claude's launcher and the scripts Claude talks back through, by file name.
+fn scripts() -> [(&'static str, &'static str); 8] {
+    [
+        ("blueprint-fix", FIX),
+        ("blueprint-show", SHOW),
+        ("blueprint-list", LIST),
+        ("blueprint-plan-step", STEP),
+        ("blueprint-terminal", TERMINAL),
+        ("blueprint-claude", LAUNCHER),
+        ("claude", CLAUDE_SHIM),
+        ("claude-code", PLAIN),
+    ]
+}
+
+/// zsh's startup files for a tab, by file name (ZSHENV).
+fn zsh_scripts() -> [(&'static str, &'static str); 3] {
+    [(".zshenv", ZSHENV), (".zprofile", ZPROFILE), (".zshrc", ZSHRC)]
 }
 
 #[cfg(unix)]
@@ -906,14 +916,74 @@ pub fn prepare_tab(cmd: &mut CommandBuilder, queue: &Path, outline: Option<&str>
 /// shims, as ZSHRC does for zsh.
 fn shims_first(cmd: &mut CommandBuilder, dir: &Path) -> std::io::Result<()> {
     cmd.env("BLUEPRINT_BIN", dir);
-    for name in std::iter::once("claude").chain(crate::agents::AGENTS) {
-        cmd.env(format!("BASH_FUNC_{name}%%"), format!(r#"() {{ "$BLUEPRINT_BIN/{name}" "$@"; }}"#));
+    for (k, v) in shim_functions() {
+        cmd.env(k, v);
     }
     let rest = std::env::var_os("PATH").unwrap_or_default();
     let joined = std::env::join_paths(std::iter::once(dir.to_path_buf()).chain(std::env::split_paths(&rest)))
         .map_err(std::io::Error::other)?;
     cmd.env("PATH", joined);
     Ok(())
+}
+
+fn shim_functions() -> Vec<(String, String)> {
+    std::iter::once("claude")
+        .chain(crate::agents::AGENTS)
+        .map(|name| (format!("BASH_FUNC_{name}%%"), format!(r#"() {{ "$BLUEPRINT_BIN/{name}" "$@"; }}"#)))
+        .collect()
+}
+
+/// Where a tab on an SSH host keeps what `prepare_tab` keeps here, as paths on that host
+/// (remote_pty.rs), and the port there that reaches the preview's tools.
+pub struct HostTab<'a> {
+    pub queue: &'a str,
+    pub bin: &'a str,
+    pub zdotdir: &'a str,
+    pub mcp: Option<u16>,
+}
+
+/// A file a tab on an SSH host needs written there: its path, text, and mode.
+pub struct HostFile {
+    pub path: String,
+    pub text: String,
+    pub mode: Option<u32>,
+}
+
+/// The scripts `prepare_tab` installs, for an SSH host, which runs them with its own `sh`.
+pub fn host_scripts(at: &HostTab) -> Vec<HostFile> {
+    let script = |dir: &str, name: &str, text: String| HostFile { path: format!("{dir}/{name}"), text, mode: Some(0o755) };
+    let mut files: Vec<HostFile> = scripts().into_iter().map(|(n, t)| script(at.bin, n, t.into())).collect();
+    files.extend(crate::agents::scripts().into_iter().map(|(n, t)| script(at.bin, n, t)));
+    files.extend(zsh_scripts().into_iter().map(|(n, t)| HostFile { path: format!("{}/{n}", at.zdotdir), text: t.into(), mode: None }));
+    files
+}
+
+/// What `prepare_tab` gives a tab, for one on an SSH host: its environment, which the host's
+/// login environment is under, and the outline it keeps beside the queue.
+pub fn host_tab(at: &HostTab, outline: Option<&str>, tab: u32) -> (Vec<(String, String)>, Vec<HostFile>) {
+    let url = at.mcp.and_then(|p| crate::mcp::url_at(tab, p));
+    let mut env: Vec<(String, String)> = vec![
+        ("BLUEPRINT_CONTEXT".into(), at.queue.into()),
+        ("BLUEPRINT_LAUNCHER".into(), format!("{}/blueprint-claude", at.bin)),
+        ("BLUEPRINT_BIN".into(), at.bin.into()),
+        ("ZDOTDIR".into(), at.zdotdir.into()),
+        ("TERM".into(), "xterm-256color".into()),
+        ("COLORTERM".into(), "truecolor".into()),
+    ];
+    let plugin = format!("{}/blueprint-opencode.js", at.bin);
+    let instructions = format!("{}/blueprint-agents.md", at.bin);
+    env.extend(crate::agents::env(&plugin, &instructions, url.clone()).into_iter().map(|(k, v)| (k.to_string(), v)));
+    if let Some(url) = url {
+        env.push(("BLUEPRINT_MCP_URL".into(), url));
+    }
+    env.extend(shim_functions());
+    let files = outline
+        .map(str::trim)
+        .filter(|t| !t.is_empty())
+        .map(|t| HostFile { path: format!("{}.blueprint", at.queue), text: format!("{t}\n"), mode: None })
+        .into_iter()
+        .collect();
+    (env, files)
 }
 
 /// What a tab's shell needs so that Claude's launcher works in it, besides

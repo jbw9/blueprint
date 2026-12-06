@@ -268,19 +268,28 @@ fn codex_hooks() -> String {
     )
 }
 
+/// The launchers and what they load, by file name, as a tab's `sh` runs them: here or on an SSH host.
+pub fn scripts() -> Vec<(&'static str, String)> {
+    vec![
+        ("blueprint-hook", hook_script()),
+        ("blueprint-agents.md", crate::claude::AGENT_SYSTEM.into()),
+        ("blueprint-opencode.js", OPENCODE_PLUGIN.into()),
+        ("blueprint-pi.cjs", PI_EXTENSION.into()),
+        ("blueprint-codex", CODEX.into()),
+        ("blueprint-opencode", OPENCODE.into()),
+        ("blueprint-pi", PI.into()),
+        ("codex", shim!("codex").into()),
+        ("opencode", shim!("opencode").into()),
+        ("pi", shim!("pi").into()),
+    ]
+}
+
 /// Writes the launchers and what they load beside claude.rs's, in `dir`.
 pub fn install(dir: &Path) -> std::io::Result<()> {
     use crate::claude::install;
-    install(&dir.join("blueprint-hook"), &hook_script())?;
-    install(&dir.join("blueprint-agents.md"), crate::claude::AGENT_SYSTEM)?;
-    install(&dir.join("blueprint-opencode.js"), OPENCODE_PLUGIN)?;
-    install(&dir.join("blueprint-pi.cjs"), PI_EXTENSION)?;
-    install(&dir.join("blueprint-codex"), CODEX)?;
-    install(&dir.join("blueprint-opencode"), OPENCODE)?;
-    install(&dir.join("blueprint-pi"), PI)?;
-    install(&dir.join("codex"), shim!("codex"))?;
-    install(&dir.join("opencode"), shim!("opencode"))?;
-    install(&dir.join("pi"), shim!("pi"))?;
+    for (name, text) in scripts() {
+        install(&dir.join(name), &text)?;
+    }
     #[cfg(windows)]
     for name in AGENTS {
         install(&dir.join(format!("blueprint-{name}.cmd")), &launcher_cmd(&format!("blueprint-{name}")))?;
@@ -319,18 +328,30 @@ exit /b 1\r\n"
 
 /// What the launchers read from the tab's environment.
 pub fn prepare(cmd: &mut CommandBuilder, dir: &Path, tab: u32) {
-    cmd.env("BLUEPRINT_CODEX_HOOKS", codex_hooks());
-    // A TOML string: JSON's escapes are all TOML's too.
-    cmd.env("BLUEPRINT_CODEX_SYSTEM", serde_json::Value::from(crate::claude::AGENT_SYSTEM).to_string());
-    let plugin = dir.join("blueprint-opencode.js");
+    let plugin = dir.join("blueprint-opencode.js").to_string_lossy().replace('\\', "/");
+    let instructions = dir.join("blueprint-agents.md").to_string_lossy().into_owned();
+    for (k, v) in env(&plugin, &instructions, crate::mcp::url(tab)) {
+        cmd.env(k, v);
+    }
+}
+
+/// The same, for a tab whose OpenCode plugin and instructions are at `plugin` and `instructions`,
+/// and whose agents reach the preview's tools at `url`: on this computer, or on an SSH host
+/// (remote_pty.rs).
+pub fn env(plugin: &str, instructions: &str, url: Option<String>) -> Vec<(&'static str, String)> {
     let mut config = serde_json::json!({
-        "plugin": [format!("file://{}", plugin.to_string_lossy().replace('\\', "/"))],
-        "instructions": [dir.join("blueprint-agents.md")],
+        "plugin": [format!("file://{plugin}")],
+        "instructions": [instructions],
     });
-    if let Some(url) = crate::mcp::url(tab) {
+    if let Some(url) = url {
         config["mcp"] = serde_json::json!({ "blueprint-preview": { "type": "remote", "url": url, "enabled": true } });
     }
-    cmd.env("BLUEPRINT_OPENCODE_CONFIG", config.to_string());
+    vec![
+        ("BLUEPRINT_CODEX_HOOKS", codex_hooks()),
+        // A TOML string: JSON's escapes are all TOML's too.
+        ("BLUEPRINT_CODEX_SYSTEM", serde_json::Value::from(crate::claude::AGENT_SYSTEM).to_string()),
+        ("BLUEPRINT_OPENCODE_CONFIG", config.to_string()),
+    ]
 }
 
 /// Trusts the launcher's Codex hooks in the user's Codex config, as Codex's

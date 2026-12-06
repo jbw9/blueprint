@@ -38,7 +38,7 @@ import { useDesktop, useMac } from "@/lib/client/platform";
 import { GAP, STATUSBAR, TITLEBAR } from "@/lib/client/layout";
 import { useRailWidth } from "@/lib/client/rail";
 import { InTabSlot, inTabSlot, setMainStrip } from "@/components/chrome/tab-slot";
-import { apiFetch } from "@/lib/client/api-fetch";
+import { apiFetch, currentHost } from "@/lib/client/api-fetch";
 
 /**
  * The workspace: one window, floating over the blueprint's right edge, with a row
@@ -173,9 +173,10 @@ export function Workspace() {
     (start: string | null, extra?: Partial<Tab>, behind?: boolean) => {
       const key = nextKey++;
       const cwd = extra?.cwd ?? here;
+      const host = cwd === here ? currentHost() : undefined;
       // A Preview opens in the main view, not beside Claude in the window.
       const main = extra?.main ?? extra?.kind === "preview";
-      setTabs((t) => [...t, { key, kind: "shell", start, ran: start, title: "terminal", cwd, live: false, busy: false, main, ...extra }]);
+      setTabs((t) => [...t, { key, kind: "shell", start, ran: start, title: "terminal", cwd, host, live: false, busy: false, main, ...extra }]);
       if (behind) return key;
       if (main) setFront((f) => ({ ...f, [cwd]: key }));
       // A dev server is drawn in its Preview, never in the window.
@@ -1611,6 +1612,7 @@ export function Workspace() {
             resume={t.resume}
             run={t.run ?? (t.start && t.start !== CLAUDE.id ? agentById(t.start)?.command : undefined)}
             cwd={t.cwd || undefined}
+            host={t.host}
             visible={visible}
             onOutput={(text) => {
               if (t.dev) heard(t, text);

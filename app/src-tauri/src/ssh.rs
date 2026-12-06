@@ -539,6 +539,18 @@ fn connect_with(install: Option<Install>, host: &str, state: DaemonState, mcp_he
     Ok(r)
 }
 
+/// A connection to `BLUEPRINT_SSH_TEST_HOST`'s blueprintd from this checkout's bundle, for tests
+/// against a real host, and its tunnel to close after. The preview tools' port is `mcp_here`.
+#[cfg(test)]
+pub fn connect_for_test(cache: &Path, mcp_here: u16) -> (std::sync::Arc<Remote>, impl FnOnce()) {
+    let host = std::env::var("BLUEPRINT_SSH_TEST_HOST").expect("BLUEPRINT_SSH_TEST_HOST");
+    let install = Install::from(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("remote"), cache.to_path_buf(), cache.join("vault")).unwrap();
+    let state = start_daemon(&install, &host).unwrap();
+    let r = connect_with(Some(install), &host, state, mcp_here).unwrap();
+    let held = r.clone();
+    (r, move || held.tunnel.close())
+}
+
 /// Every host's tunnel ended, as Blueprint quits: an ssh left running would hold the host's ports.
 pub fn disconnect_all() {
     let all = REMOTES.lock().unwrap().take().unwrap_or_default();
@@ -576,6 +588,17 @@ impl Remote {
 
     pub fn is_up(&self) -> bool {
         self.tunnel.is_up()
+    }
+
+    /// The tunnel dropped and opened again, as a network change would.
+    #[cfg(test)]
+    pub fn restart_tunnel(&self) {
+        self.tunnel.restart();
+    }
+
+    /// The port on the host that reaches this app's preview tools (mcp.rs).
+    pub fn mcp(&self) -> u16 {
+        self.state.lock().unwrap().mcp
     }
 
     /// A new connection to blueprintd's pty port, its first frame sent.

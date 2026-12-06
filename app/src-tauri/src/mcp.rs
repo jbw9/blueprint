@@ -47,7 +47,7 @@ fn pending() -> &'static Mutex<HashMap<u64, mpsc::Sender<Reply>>> {
 }
 
 /// 128 random bits, from the hasher std seeds from the OS.
-fn secret() -> String {
+pub fn secret() -> String {
     use std::hash::{BuildHasher, Hasher};
     let half = || std::collections::hash_map::RandomState::new().build_hasher().finish();
     format!("{:016x}{:016x}", half(), half())

@@ -6,6 +6,9 @@
 //! A tab can start Claude Code in the shell first (claude.rs), and Claude can
 //! be started again in any tab. Every tab owns a context queue for it,
 //! removed with the tab.
+//!
+//! A tab of a project on an SSH host runs there instead (remote_pty.rs); the
+//! commands below take either kind by its id.
 
 use portable_pty::{native_pty_system, Child, CommandBuilder, MasterPty, PtySize};
 use std::collections::HashMap;
@@ -16,6 +19,7 @@ use std::sync::{Arc, Mutex};
 use tauri::ipc::{Channel, InvokeResponseBody};
 
 use crate::claude;
+use crate::remote_pty::{self, RemoteTab, Tabs};
 use crate::shell::{self, Shell, Syntax};
 
 struct Pty {
@@ -109,14 +113,21 @@ impl Drop for Job {
 pub struct Ptys {
     next: AtomicU32,
     open: Arc<Mutex<HashMap<u32, Pty>>>,
+    hosted: Tabs,
 }
 
 impl Ptys {
     /// Every shell still running, ended. Called when the app exits, so
-    /// closing the window never leaves a shell behind.
+    /// closing the window never leaves a shell behind, here or on a host.
     pub fn kill_all(&self) {
         let all = self.open.lock().unwrap().drain().map(|(_, p)| p).collect();
         Pty::end_apart(all);
+        let hosted: Vec<_> = self.hosted.lock().unwrap().drain().map(|(_, t)| t).collect();
+        hosted.iter().for_each(|t| t.end());
+    }
+
+    fn hosted(&self, id: u32) -> Option<Arc<RemoteTab>> {
+        self.hosted.lock().unwrap().get(&id).cloned()
     }
 }
 
@@ -261,6 +272,26 @@ pub fn pty_spawn(
     Ok(Spawned { id, shell: shell.name() })
 }
 
+/// A shell in `cwd` on the SSH host `host`, which the app is connected to (ssh.rs).
+#[tauri::command]
+pub async fn pty_spawn_host(
+    host: String,
+    cols: u16,
+    rows: u16,
+    on_data: Channel<InvokeResponseBody>,
+    cwd: Option<String>,
+    outline: Option<String>,
+    ptys: tauri::State<'_, Ptys>,
+) -> Result<Spawned, String> {
+    let remote = crate::ssh::remote(&host).ok_or_else(|| format!("Not connected to {host}."))?;
+    let id = ptys.next.fetch_add(1, Ordering::Relaxed) + 1;
+    let tabs = ptys.hosted.clone();
+    let shell = tauri::async_runtime::spawn_blocking(move || remote_pty::spawn(remote, id, cols, rows, cwd, outline.as_deref(), remote_pty::sink(on_data), tabs))
+        .await
+        .map_err(|e| e.to_string())??;
+    Ok(Spawned { id, shell })
+}
+
 fn with<T>(ptys: &Ptys, id: u32, f: impl FnOnce(&mut Pty) -> std::io::Result<T>) -> Result<T, String> {
     let mut open = ptys.open.lock().unwrap();
     let p = open.get_mut(&id).ok_or("no such terminal")?;
@@ -269,6 +300,9 @@ fn with<T>(ptys: &Ptys, id: u32, f: impl FnOnce(&mut Pty) -> std::io::Result<T>)
 
 #[tauri::command]
 pub fn pty_write(id: u32, data: String, ptys: tauri::State<Ptys>) -> Result<(), String> {
+    if let Some(t) = ptys.hosted(id) {
+        return t.write(&data);
+    }
     with(&ptys, id, |p| {
         p.writer.write_all(data.as_bytes())?;
         p.writer.flush()
@@ -277,11 +311,18 @@ pub fn pty_write(id: u32, data: String, ptys: tauri::State<Ptys>) -> Result<(), 
 
 #[tauri::command]
 pub fn pty_resize(id: u32, cols: u16, rows: u16, ptys: tauri::State<Ptys>) -> Result<(), String> {
+    if let Some(t) = ptys.hosted(id) {
+        return t.resize(cols, rows);
+    }
     with(&ptys, id, |p| p.master.resize(size(cols, rows)).map_err(std::io::Error::other))
 }
 
 #[tauri::command]
 pub fn pty_kill(id: u32, ptys: tauri::State<Ptys>) -> Result<(), String> {
+    if let Some(t) = ptys.hosted.lock().unwrap().remove(&id) {
+        std::thread::spawn(move || t.end());
+        return Ok(());
+    }
     let ended = ptys.open.lock().unwrap().remove(&id);
     Pty::end_apart(ended.into_iter().collect());
     Ok(())
@@ -369,8 +410,12 @@ pub struct State {
     session: Option<String>,
 }
 
+/// Async, so a tab on a host is asked off the main thread.
 #[tauri::command]
-pub fn pty_state(id: u32, ptys: tauri::State<Ptys>) -> Result<State, String> {
+pub async fn pty_state(id: u32, ptys: tauri::State<'_, Ptys>) -> Result<State, String> {
+    if let Some(t) = ptys.hosted(id) {
+        return on_host(move || t.state(state_of)).await;
+    }
     let open = ptys.open.lock().unwrap();
     let p = open.get(&id).ok_or("no such terminal")?;
     // An interactive shell gives each command its own process group, and
@@ -383,41 +428,62 @@ pub fn pty_state(id: u32, ptys: tauri::State<Ptys>) -> Result<State, String> {
     };
     #[cfg(not(unix))]
     let busy = false;
-    Ok(State {
-        claude: claude::running(&p.context),
-        agent: claude::agent_of(&p.context),
+    Ok(state_of(&p.context, busy))
+}
+
+fn state_of(queue: &std::path::Path, busy: bool) -> State {
+    State {
+        claude: claude::running(queue),
+        agent: claude::agent_of(queue),
         busy,
-        status: claude::status_of(&p.context),
-        turn: claude::take_turn(&p.context),
-        acts: claude::take_acts(&p.context),
-        plan: claude::take_plan(&p.context),
-        approved: claude::take_approved(&p.context),
-        steps: claude::steps_of(&p.context),
-        session: claude::session_of(&p.context),
-    })
+        status: claude::status_of(queue),
+        turn: claude::take_turn(queue),
+        acts: claude::take_acts(queue),
+        plan: claude::take_plan(queue),
+        approved: claude::take_approved(queue),
+        steps: claude::steps_of(queue),
+        session: claude::session_of(queue),
+    }
+}
+
+/// `f`, which asks a host, on a thread that may wait for it.
+async fn on_host<T: Send + 'static>(f: impl FnOnce() -> Result<T, String> + Send + 'static) -> Result<T, String> {
+    tauri::async_runtime::spawn_blocking(f).await.map_err(|e| e.to_string())?
 }
 
 /// Queues a section for the next prompt to Claude in this tab.
 #[tauri::command]
-pub fn context_add(id: u32, text: String, ptys: tauri::State<Ptys>) -> Result<(), String> {
+pub async fn context_add(id: u32, text: String, ptys: tauri::State<'_, Ptys>) -> Result<(), String> {
+    if let Some(t) = ptys.hosted(id) {
+        return on_host(move || t.append(&text)).await;
+    }
     claude::append(&queue_of(&ptys, id)?, &text).map_err(|e| e.to_string())
 }
 
 /// Rewrites what is still waiting, after a pick is taken back. Empty clears it.
 #[tauri::command]
-pub fn context_set(id: u32, text: String, ptys: tauri::State<Ptys>) -> Result<(), String> {
+pub async fn context_set(id: u32, text: String, ptys: tauri::State<'_, Ptys>) -> Result<(), String> {
+    if let Some(t) = ptys.hosted(id) {
+        return on_host(move || t.replace(&text)).await;
+    }
     claude::replace(&queue_of(&ptys, id)?, &text).map_err(|e| e.to_string())
 }
 
 /// Where the user is on the blueprint, for every prompt to say (claude::place).
 #[tauri::command]
-pub fn context_where(id: u32, text: String, ptys: tauri::State<Ptys>) -> Result<(), String> {
+pub async fn context_where(id: u32, text: String, ptys: tauri::State<'_, Ptys>) -> Result<(), String> {
+    if let Some(t) = ptys.hosted(id) {
+        return on_host(move || t.place(&text)).await;
+    }
     claude::place(&queue_of(&ptys, id)?, &text).map_err(|e| e.to_string())
 }
 
 /// True while something queued has not gone out with a prompt yet.
 #[tauri::command]
-pub fn context_pending(id: u32, ptys: tauri::State<Ptys>) -> Result<bool, String> {
+pub async fn context_pending(id: u32, ptys: tauri::State<'_, Ptys>) -> Result<bool, String> {
+    if let Some(t) = ptys.hosted(id) {
+        return on_host(move || t.pending()).await;
+    }
     Ok(claude::pending(&queue_of(&ptys, id)?))
 }
 

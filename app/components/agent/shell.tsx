@@ -211,6 +211,7 @@ export function Shell({
   resume,
   run,
   cwd,
+  host: sshHost,
   visible,
   claude = false,
   onTitle,
@@ -233,6 +234,8 @@ export function Shell({
   run?: string;
   /** Where it starts. A tab keeps the one it was opened with. */
   cwd?: string;
+  /** The SSH host `cwd` is on: the shell runs there, in that host's login environment. */
+  host?: string;
   visible: boolean;
   /** Claude Code is in front in it now, not the shell or another program. */
   claude?: boolean;
@@ -293,7 +296,7 @@ export function Shell({
       // Every tab can run Claude, so it is looked for every time; without it
       // the tab is still a shell.
       const { claudePath, model, voice, research } = readSettings();
-      const found = await findClaude(claudePath);
+      const found = sshHost ? null : await findClaude(claudePath);
       if (gone) return;
       handlers.current.onClaude?.(!!found);
       const credit = found ? await creditRelay() : null;
@@ -415,16 +418,25 @@ export function Shell({
         } else handlers.current.onExit();
       };
       try {
-        const spawned = await invoke<{ id: number; shell: string }>("pty_spawn", {
-          cols: term.cols,
-          rows: term.rows,
-          onData: out,
-          launch,
-          startClaude: startClaude && !!launch,
-          resume: resume ?? null,
-          cwd: cwd ?? null,
-          outline: outline(sections.current),
-        });
+        const spawned = sshHost
+          ? await invoke<{ id: number; shell: string }>("pty_spawn_host", {
+              host: sshHost,
+              cols: term.cols,
+              rows: term.rows,
+              onData: out,
+              cwd: cwd ?? null,
+              outline: outline(sections.current),
+            })
+          : await invoke<{ id: number; shell: string }>("pty_spawn", {
+              cols: term.cols,
+              rows: term.rows,
+              onData: out,
+              launch,
+              startClaude: startClaude && !!launch,
+              resume: resume ?? null,
+              cwd: cwd ?? null,
+              outline: outline(sections.current),
+            });
         id = spawned.id;
         // Unmounted while the shell was starting: end it rather than leak it.
         if (gone) {

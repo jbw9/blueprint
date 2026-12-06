@@ -15,7 +15,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { createRequire } from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 const HERE = dirname(process.argv[1]);
 const RUN = join(HERE, "..", "run");
@@ -24,6 +24,7 @@ const SCROLLBACK = 512 * 1024;
 
 type IPty = {
   pid: number;
+  process: string;
   onData(f: (d: string) => void): void;
   onExit(f: (e: { exitCode: number }) => void): void;
   write(d: string): void;
@@ -78,7 +79,7 @@ function frames(socket: Socket, on: (kind: number, body: Buffer) => void) {
   });
 }
 
-type Term = { pty: IPty; scrollback: Buffer[]; size: number; watchers: Set<Socket>; exit?: number };
+type Term = { pty: IPty; shell: string; scrollback: Buffer[]; size: number; watchers: Set<Socket>; exit?: number };
 const terms = new Map<string, Term>();
 
 function remember(t: Term, data: Buffer) {
@@ -90,12 +91,14 @@ function remember(t: Term, data: Buffer) {
 function startTerm(req: { argv?: string[]; env?: Record<string, string>; cwd?: string; cols?: number; rows?: number }): string {
   const env: Record<string, string> = { ...LOGIN, ...(req.env ?? {}) };
   if (env.BLUEPRINT_BIN) env.PATH = `${env.BLUEPRINT_BIN}:${LOGIN.PATH ?? "/usr/bin:/bin"}`;
+  // The tab's zsh starts from Blueprint's ZDOTDIR, which loads the user's own from where it was.
+  if (req.env?.ZDOTDIR && LOGIN.ZDOTDIR && LOGIN.ZDOTDIR !== req.env.ZDOTDIR) env.BLUEPRINT_ZDOTDIR = LOGIN.ZDOTDIR;
   const shell = LOGIN.SHELL || process.env.SHELL || "/bin/sh";
   const [file, ...args] = req.argv?.length ? req.argv : [shell, "-l"];
   const cwd = req.cwd && existsSync(req.cwd) ? req.cwd : homedir();
   const p = pty.spawn(file, args, { name: "xterm-256color", cols: Math.max(1, req.cols ?? 80), rows: Math.max(1, req.rows ?? 24), cwd, env });
   const id = randomBytes(8).toString("hex");
-  const t: Term = { pty: p, scrollback: [], size: 0, watchers: new Set() };
+  const t: Term = { pty: p, shell: basename(file), scrollback: [], size: 0, watchers: new Set() };
   terms.set(id, t);
   p.onData((d) => {
     const data = Buffer.from(d, "utf8");
@@ -137,22 +140,53 @@ function watch(id: string, socket: Socket) {
 /** One-shot requests from the app: a tab's state files, and short commands in the login env. */
 const calls: Record<string, (a: Record<string, unknown>) => unknown> = {
   hello: () => ({ version: VERSION, home: homedir(), shell: LOGIN.SHELL ?? null, run: RUN }),
-  snapshot: ({ queue }) => {
+  /** A tab's files, by their suffix after the queue's name, and whether a program is in front of its shell. */
+  snapshot: ({ queue, term }) => {
     const q = String(queue);
     const dir = dirname(q);
     const name = q.slice(dir.length + 1);
-    const out: Record<string, string> = {};
-    if (!existsSync(dir)) return out;
-    for (const f of readdirSync(dir)) {
-      if (f !== name && !f.startsWith(`${name}.`)) continue;
+    const files: Record<string, string> = {};
+    if (existsSync(dir)) {
+      for (const f of readdirSync(dir)) {
+        if (f !== name && !f.startsWith(`${name}.`)) continue;
+        try {
+          files[f.slice(name.length)] = readFileSync(join(dir, f), "utf8");
+        } catch {}
+      }
+    }
+    const t = terms.get(String(term));
+    let busy = false;
+    try {
+      busy = !!t && t.pty.process !== t.shell;
+    } catch {}
+    return { files, busy };
+  },
+  /** Files the app has read and taken, removed unless a hook wrote to one since. */
+  take: ({ files }) => {
+    for (const [p, was] of Object.entries(files as Record<string, string>)) {
       try {
-        out[f.slice(name.length)] = readFileSync(join(dir, f), "utf8");
+        if (readFileSync(p, "utf8") === was) rmSync(p, { force: true });
       } catch {}
     }
-    return out;
+    return null;
   },
   remove: ({ paths }) => {
     for (const p of paths as string[]) rmSync(p, { force: true });
+    return null;
+  },
+  /** Scripts the tabs run, rewritten only where they differ. */
+  install: ({ files }) => {
+    for (const { path, text, mode } of files as { path: string; text: string; mode?: number }[]) {
+      let same = false;
+      try {
+        same = readFileSync(path, "utf8") === text;
+      } catch {}
+      if (same) continue;
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(`${path}.part`, text);
+      if (typeof mode === "number") chmodSync(`${path}.part`, mode);
+      renameSync(`${path}.part`, path);
+    }
     return null;
   },
   forget: ({ queue }) => {
@@ -253,6 +287,8 @@ async function freePort(): Promise<number> {
 
 async function main() {
   mkdirSync(RUN, { recursive: true, mode: 0o700 });
+  // A tab's files outlive nothing but its terminal, and a new daemon has none yet.
+  rmSync(join(homedir(), ".blueprint-remote", "tabs"), { recursive: true, force: true });
   const token = randomBytes(24).toString("hex");
   const ptyPort = await listen(serve(token));
   const webPort = await freePort();

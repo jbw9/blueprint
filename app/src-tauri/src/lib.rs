@@ -13,6 +13,7 @@ mod rename;
 mod server;
 mod shell;
 mod signins;
+mod remote_pty;
 mod ssh;
 mod update;
 
@@ -102,6 +103,7 @@ pub fn run() {
             attention_count,
             sleep_now,
             pty::pty_spawn,
+            pty::pty_spawn_host,
             pty::pty_write,
             pty::pty_resize,
             pty::pty_kill,
