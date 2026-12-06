@@ -280,6 +280,10 @@ impl Tunnel {
         self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
         self.restart();
     }
+
+    pub fn is_closed(&self) -> bool {
+        self.stop.load(std::sync::atomic::Ordering::SeqCst)
+    }
 }
 
 impl Drop for Tunnel {
@@ -544,7 +548,23 @@ fn connect_with(install: Option<Install>, host: &str, state: DaemonState, mcp_he
         seq: std::sync::atomic::AtomicU64::new(1),
     });
     REMOTES.lock().unwrap().get_or_insert_with(Default::default).insert(host.to_string(), r.clone());
+    watch(std::sync::Arc::downgrade(&r));
     Ok(r)
+}
+
+/// Starts blueprintd again when it stops answering behind a tunnel that is up: ssh still listens
+/// here when the server it forwards to has gone (a crash, or another app's newer one replacing it).
+fn watch(remote: std::sync::Weak<Remote>) {
+    std::thread::spawn(move || loop {
+        std::thread::sleep(std::time::Duration::from_secs(5));
+        let Some(r) = remote.upgrade() else { return };
+        if r.tunnel.is_closed() {
+            return;
+        }
+        if r.tunnel.is_up() && r.call("hello", serde_json::json!({})).is_err() {
+            r.tunnel.restart();
+        }
+    });
 }
 
 /// A connection to `BLUEPRINT_SSH_TEST_HOST`'s blueprintd from this checkout's bundle, for tests
@@ -832,11 +852,12 @@ mod tests {
         assert_eq!(exit, Some(0));
         let before = r.token();
         run(&host, r#"kill $(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' ~/.blueprint-remote/run/state.json)"#).unwrap();
-        std::thread::sleep(std::time::Duration::from_secs(1));
-        r.tunnel.restart();
-        std::thread::sleep(std::time::Duration::from_secs(2));
-        assert!(r.tunnel.wait_up(std::time::Duration::from_secs(60)), "never back after blueprintd started again");
-        assert_ne!(r.token(), before, "a new blueprintd pairs anew");
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(60);
+        while r.token() == before && std::time::Instant::now() < deadline {
+            std::thread::sleep(std::time::Duration::from_millis(500));
+        }
+        assert_ne!(r.token(), before, "a blueprintd that stopped is started again, and paired anew");
+        assert!(r.tunnel.wait_up(std::time::Duration::from_secs(30)), "never back after blueprintd started again");
         assert_eq!(r.call("hello", serde_json::json!({})).unwrap()["version"].as_str(), Some(install.version.as_str()));
         r.tunnel.close();
     }
