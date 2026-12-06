@@ -6,12 +6,18 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { cpSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { join, relative } from "node:path";
+import { basename, join, relative } from "node:path";
 import { gzipSync } from "node:zlib";
 
 const PTY = "@homebridge/node-pty-prebuilt-multiarch";
 const PTY_VERSION = "0.15.0";
 const ARCHES = ["x64", "arm64"];
+// What runs on users' hosts is what was checked here: the package, and its native builds per arch.
+const SHA256 = {
+  "pty.tgz": "e84851f4942505a702f8d9a7c37f3ab8bc4e22d7e4ca56e5782ca70feb650981",
+  "prebuilds-linux-x64.tar.gz": "4eb498973103643f6fadf2376f2b75977acb605daf39da74eadc1c5e555f1145",
+  "prebuilds-linux-arm64.tar.gz": "7270aaab0f96508a5809cd6b4040ea0e101de1033af32b97b72f80d3add4e609",
+};
 
 const root = process.cwd();
 const out = join(root, "remote");
@@ -57,7 +63,11 @@ for (const pkg of ["web-tree-sitter", "tree-sitter-wasms"]) {
 const fetchTo = async (url, file) => {
   const res = await fetch(url);
   if (!res.ok) throw new Error(`${url}: HTTP ${res.status}`);
-  writeFileSync(file, Buffer.from(await res.arrayBuffer()));
+  const body = Buffer.from(await res.arrayBuffer());
+  const sum = createHash("sha256").update(body).digest("hex");
+  const name = basename(file);
+  if (sum !== SHA256[name]) throw new Error(`${url}: sha256 ${sum}, not the ${SHA256[name]} checked`);
+  writeFileSync(file, body);
 };
 const ptyDir = join(stage, "node_modules", PTY);
 mkdirSync(ptyDir, { recursive: true });
