@@ -63,6 +63,7 @@ pub fn run() {
             rename::migrate(app.handle());
             // Claude's way into the preview, for every Claude tab (mcp.rs).
             mcp::start(app.handle().clone());
+            ssh::forget_links(app.handle());
             // Tab files a crashed or killed Blueprint left in the temp folder.
             std::thread::spawn(claude::sweep_stale);
             // Plans Claude Code wrote and nothing has touched in a month.

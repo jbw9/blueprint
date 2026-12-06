@@ -492,6 +492,15 @@ pub fn connect(install: &Install, host: &str) -> Result<std::sync::Arc<Remote>, 
 }
 
 /// Where this app's server finds the host's tunnel and token (lib/server/hosts.ts's hosts.json).
+/// No host is connected as the app starts: the tunnels a run before kept in hosts.json are gone,
+/// and the page asks to connect again rather than calling a port nobody listens on.
+pub fn forget_links(app: &tauri::AppHandle) {
+    use tauri::Manager;
+    if let Ok(dir) = app.path().app_data_dir() {
+        let _ = std::fs::remove_file(dir.join("hosts.json"));
+    }
+}
+
 fn record(vault: &Path, host: &str, web: u16, token: &str) {
     let file = vault.join("hosts.json");
     let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
