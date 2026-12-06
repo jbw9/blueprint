@@ -31,7 +31,59 @@ const CC_MODEL: Record<string, string> = {
   "global.anthropic.claude-sonnet-5-5": "claude-sonnet-5-5",
   "global.anthropic.claude-opus-5-5": "claude-opus-5-5",
 };
-const ccModel = (model: string) => CC_MODEL[model] ?? model;
+
+/**
+ * What says where a Claude Code sends its calls, and with which credentials: Anthropic's API, a
+ * gateway, or the reader's own Bedrock, Vertex or Foundry. The runs keep it, from the environment
+ * and from the reader's settings (which `--setting-sources ""` otherwise leaves out), so a run goes
+ * where the reader's own `claude` does and nowhere else. Nothing else of theirs comes along.
+ */
+const PROVIDER_ENV =
+  /^(CLAUDE_CODE_(USE|SKIP)_(BEDROCK|VERTEX|FOUNDRY)(_AUTH)?|CLAUDE_CODE_CLIENT_(CERT|KEY|KEY_PASSPHRASE)|ANTHROPIC_(API_KEY|AUTH_TOKEN|BASE_URL|CUSTOM_HEADERS|BEDROCK_BASE_URL|VERTEX_BASE_URL|VERTEX_PROJECT_ID|FOUNDRY_[A-Z_]+|DEFAULT_(OPUS|SONNET|HAIKU)_MODEL)|AWS_[A-Z_]+|CLOUD_ML_REGION|VERTEX_REGION_[A-Z0-9_]+|GOOGLE_APPLICATION_CREDENTIALS|HTTPS?_PROXY|NO_PROXY|NODE_EXTRA_CA_CERTS)$/i;
+const PROVIDER_SETTINGS = ["apiKeyHelper", "awsAuthRefresh", "awsCredentialExport"] as const;
+
+/** The reader's provider settings, from their own `settings.json`; null with none. */
+const providerSettings = (() => {
+  let read: Record<string, unknown> | null | undefined;
+  return () => {
+    if (read !== undefined) return read;
+    let all: { env?: Record<string, unknown> } & Record<string, unknown> = {};
+    try {
+      all = JSON.parse(readFileSync(join(process.env.CLAUDE_CONFIG_DIR || join(homedir(), ".claude"), "settings.json"), "utf8"));
+    } catch {
+      /* no settings of their own */
+    }
+    const env = Object.fromEntries(Object.entries(all.env ?? {}).filter(([k, v]) => PROVIDER_ENV.test(k) && typeof v === "string"));
+    const out: Record<string, unknown> = Object.fromEntries(PROVIDER_SETTINGS.filter((k) => typeof all[k] === "string").map((k) => [k, all[k]]));
+    if (Object.keys(env).length) out.env = env;
+    return (read = Object.keys(out).length ? out : null);
+  };
+})();
+
+/** Whether the reader's Claude Code runs on Bedrock, Vertex or Foundry rather than Anthropic's API. */
+const onCloud = () => {
+  const env = { ...((providerSettings()?.env as Record<string, string>) ?? {}), ...process.env };
+  return ["BEDROCK", "VERTEX", "FOUNDRY"].some((p) => /^(1|true)$/i.test(env[`CLAUDE_CODE_USE_${p}`] ?? ""));
+};
+
+/**
+ * On Anthropic's API, the model's own id. On a cloud, its family: Claude Code takes that to the
+ * reader's ANTHROPIC_DEFAULT_*_MODEL (an inference profile of their own) or else its own id there.
+ */
+const ccModel = (model: string) => {
+  const id = CC_MODEL[model] ?? model;
+  const family = /claude-(haiku|sonnet|opus)/.exec(id)?.[1];
+  return onCloud() && family ? family : id;
+};
+
+/** The provider settings as a file for `--settings`, which only this user can read. */
+function settingsFile(): string[] {
+  const s = providerSettings();
+  if (!s) return [];
+  const file = join(scratch(), "settings.json");
+  if (!existsSync(file)) writeFileSync(file, JSON.stringify(s), { mode: 0o600 });
+  return ["--settings", file];
+}
 
 /**
  * Where Claude Code keeps the sessions of runs started in `dir`: the agent
@@ -242,9 +294,9 @@ async function claude(args: string[], prompt: string, stage: string, effort?: st
         // Nor of the session's MCP: a Claude Code session (Blueprint's) hands its
         // own servers to children through these, and a run handed the reader's
         // blueprint tools spent its turns looking up ids in the live blueprint, not answering.
-        for (const k of Object.keys(env)) if (k.startsWith("CLAUDE_CODE_") || /^SLOP_(MCP_URL|CLAUDE_MCP|CLAUDE_SETTINGS|CLAUDE_SYSTEM|CONTEXT)$/.test(k)) delete env[k];
+        for (const k of Object.keys(env)) if ((k.startsWith("CLAUDE_CODE_") && !PROVIDER_ENV.test(k)) || /^SLOP_(MCP_URL|CLAUDE_MCP|CLAUDE_SETTINGS|CLAUDE_SYSTEM|CONTEXT)$/.test(k)) delete env[k];
         env.MAX_THINKING_TOKENS = effort ? "16000" : "0";
-        const p = spawn(process.env.SLOP_CLAUDE || "claude", ["-p", ...format, "--setting-sources", "", "--strict-mcp-config", ...flags], { cwd: cwd(), env, windowsHide: true }) as ChildProcessWithoutNullStreams;
+        const p = spawn(process.env.SLOP_CLAUDE || "claude", ["-p", ...format, "--setting-sources", "", ...settingsFile(), "--strict-mcp-config", ...flags], { cwd: cwd(), env, windowsHide: true }) as ChildProcessWithoutNullStreams;
         let stdout = "", stderr = "";
         if (log) {
           // Read line by line as it comes, so each turn is timed when it happens; stdout keeps only the result.
