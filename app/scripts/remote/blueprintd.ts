@@ -174,8 +174,9 @@ const calls: Record<string, (a: Record<string, unknown>) => unknown> = {
     for (const p of paths as string[]) rmSync(p, { force: true });
     return null;
   },
-  /** Scripts the tabs run, rewritten only where they differ. */
-  install: ({ files }) => {
+  /** Scripts the tabs run, rewritten only where they differ, and the folders they write to. */
+  install: ({ files, dirs }) => {
+    for (const d of (dirs ?? []) as string[]) mkdirSync(d, { recursive: true, mode: 0o700 });
     for (const { path, text, mode } of files as { path: string; text: string; mode?: number }[]) {
       let same = false;
       try {
@@ -292,7 +293,6 @@ async function main() {
   const token = randomBytes(24).toString("hex");
   const ptyPort = await listen(serve(token));
   const webPort = await freePort();
-  const mcpPort = await freePort();
   const vault = join(homedir(), ".blueprint-remote", "vault");
   const next = spawn(process.execPath, [join(HERE, "server.js")], {
     cwd: HERE,
@@ -313,7 +313,7 @@ async function main() {
     process.exit(1);
   });
   const state = join(RUN, "state.json");
-  writeFileSync(`${state}.part`, JSON.stringify({ pid: process.pid, version: VERSION, token, pty: ptyPort, web: webPort, mcp: mcpPort }), { mode: 0o600 });
+  writeFileSync(`${state}.part`, JSON.stringify({ pid: process.pid, version: VERSION, token, pty: ptyPort, web: webPort }), { mode: 0o600 });
   renameSync(`${state}.part`, state);
   const end = () => {
     for (const t of terms.values()) t.pty.kill("SIGHUP");

@@ -317,6 +317,9 @@ case $(uname -m) in x86_64|amd64) a=x64 ;; aarch64|arm64) a=arm64 ;; *) echo "FA
 [ "$(uname -s)" = Linux ] || {{ echo "FAIL Blueprint runs on 64-bit Linux hosts; this one is $(uname -sm)."; exit 0; }}
 case $a in {sums} esac
 mkdir -p "$R/run" "$R/tmp"; chmod 700 "$R"
+l="$R/run/start.lock"; i=0
+until mkdir "$l" 2>/dev/null; do i=$((i+1)); [ $i -gt 600 ] && {{ rmdir "$l" 2>/dev/null || true; i=0; }}; sleep 0.1; done
+trap 'rmdir "$l" 2>/dev/null' EXIT
 node="$R/node-$N-linux-$a/bin/node"
 if [ ! -x "$node" ]; then
   t="$R/tmp/node-$N-linux-$a.tar.gz"
@@ -352,7 +355,8 @@ fi
 nohup "$node" "$R/$V/blueprintd.mjs" >"$R/run/blueprintd.log" 2>&1 </dev/null &
 i=0; while [ ! -s "$s" ] && [ $i -lt 300 ]; do sleep 0.1; i=$((i+1)); done
 [ -s "$s" ] && echo "STATE $(cat "$s")" || echo "FAIL Blueprint's server on this host didn't start: $(tail -n 3 "$R/run/blueprintd.log" | tr '\n' ' ')"
-for d in "$R"/*/; do b=$(basename "$d"); case $b in "$V"|run|tmp|vault|node-*) ;; *) [ -f "$d/VERSION" ] && rm -rf "$d" ;; esac; done
+for d in "$R"/*/; do b=$(basename "$d"); case $b in "$V"|run|tmp|vault|node-*) ;; *) if [ -f "$d/VERSION" ]; then rm -rf "$d"; fi ;; esac; done
+exit 0
 "#
     )
 }
@@ -422,7 +426,6 @@ pub struct DaemonState {
     token: String,
     pty: u16,
     web: u16,
-    mcp: u16,
 }
 
 /// blueprintd started on `host`, installing Node and the bundle first where needed.
@@ -459,6 +462,10 @@ pub struct Remote {
     pub host: String,
     pub web: u16,
     pub pty: u16,
+    /// The port on the host that reaches this app's preview tools (mcp.rs): this connection's own,
+    /// so two apps on one host never ask for the same, and kept across reconnects, so a Claude
+    /// started there keeps reaching them.
+    mcp: u16,
     /// blueprintd as last started: its token and ports there change when it starts again.
     state: std::sync::Arc<std::sync::Mutex<DaemonState>>,
     tunnel: Tunnel,
@@ -504,19 +511,19 @@ fn record(vault: &Path, host: &str, web: u16, token: &str) {
 
 fn connect_with(install: Option<Install>, host: &str, state: DaemonState, mcp_here: u16) -> Result<std::sync::Arc<Remote>, String> {
     let (web, pty) = (free_local_port().map_err(|e| e.to_string())?, free_local_port().map_err(|e| e.to_string())?);
-    let forwards = move |s: &DaemonState| (vec![Forward { here: web, there: s.web }, Forward { here: pty, there: s.pty }], vec![Forward { here: mcp_here, there: s.mcp }]);
+    let mcp = mcp_port_there();
+    let forwards = move |s: &DaemonState| (vec![Forward { here: web, there: s.web }, Forward { here: pty, there: s.pty }], vec![Forward { here: mcp_here, there: mcp }]);
     let (local, remote) = forwards(&state);
     if let Some(i) = &install {
         record(&i.vault, host, web, &state.token);
     }
-    crate::mcp::forwarded_from(state.mcp);
+    crate::mcp::forwarded_from(mcp);
     let shared = std::sync::Arc::new(std::sync::Mutex::new(state));
     let refresh: Option<Refresh> = install.map(|install| {
         let (host, shared) = (host.to_string(), shared.clone());
         Box::new(move || {
             let now = start_daemon(&install, &host).ok()?;
             record(&install.vault, &host, web, &now.token);
-            crate::mcp::forwarded_from(now.mcp);
             let f = forwards(&now);
             *shared.lock().unwrap() = now;
             Some(f)
@@ -530,6 +537,7 @@ fn connect_with(install: Option<Install>, host: &str, state: DaemonState, mcp_he
         host: host.to_string(),
         web,
         pty,
+        mcp,
         state: shared,
         tunnel,
         calls: std::sync::Mutex::new(None),
@@ -549,6 +557,13 @@ pub fn connect_for_test(cache: &Path, mcp_here: u16) -> (std::sync::Arc<Remote>,
     let r = connect_with(Some(install), &host, state, mcp_here).unwrap();
     let held = r.clone();
     (r, move || held.tunnel.close())
+}
+
+/// A port on the host for this connection's reverse forward: random among the unprivileged ones
+/// below Linux's and macOS's own picks, so no other connection to the host is likely to hold it.
+fn mcp_port_there() -> u16 {
+    let n = u64::from_str_radix(&crate::mcp::secret()[..8], 16).unwrap_or(0);
+    20_000 + (n % 12_000) as u16
 }
 
 /// Every host's tunnel ended, as Blueprint quits: an ssh left running would hold the host's ports.
@@ -598,7 +613,7 @@ impl Remote {
 
     /// The port on the host that reaches this app's preview tools (mcp.rs).
     pub fn mcp(&self) -> u16 {
-        self.state.lock().unwrap().mcp
+        self.mcp
     }
 
     /// A new connection to blueprintd's pty port, its first frame sent.
