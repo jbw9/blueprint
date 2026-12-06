@@ -173,6 +173,9 @@ pub struct Tunnel {
     child: std::sync::Arc<std::sync::Mutex<Option<std::process::Child>>>,
 }
 
+/// What a tunnel forwards now: (local, remote), or None to keep the last.
+pub type Refresh = Box<dyn Fn() -> Option<(Vec<Forward>, Vec<Forward>)> + Send>;
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Forward {
     pub here: u16,
@@ -182,25 +185,38 @@ pub struct Forward {
 const WAITS: [u64; 9] = [1, 2, 5, 5, 10, 10, 10, 30, 30];
 
 impl Tunnel {
-    pub fn open(host: &str, local: &[Forward], remote: &[Forward]) -> Tunnel {
+    /// Asks `refresh` before every start after the first for the ports on the host the
+    /// forwards reach now: its server may have started again elsewhere. The ports here stay.
+    pub fn following(host: &str, local: Vec<Forward>, remote: Vec<Forward>, refresh: Option<Refresh>) -> Tunnel {
         use std::sync::atomic::{AtomicBool, Ordering};
         use std::sync::{Arc, Mutex};
         let up = Arc::new(AtomicBool::new(false));
         let stop = Arc::new(AtomicBool::new(false));
         let child: Arc<Mutex<Option<std::process::Child>>> = Arc::new(Mutex::new(None));
-        let mut args: Vec<String> = vec!["-N".into(), "-o".into(), "ExitOnForwardFailure=yes".into()];
-        for f in local {
-            args.extend(["-L".into(), format!("127.0.0.1:{}:127.0.0.1:{}", f.here, f.there)]);
-        }
-        for f in remote {
-            args.extend(["-R".into(), format!("127.0.0.1:{}:127.0.0.1:{}", f.there, f.here)]);
-        }
+        let args_of = |local: &[Forward], remote: &[Forward]| {
+            let mut args: Vec<String> = vec!["-N".into(), "-o".into(), "ExitOnForwardFailure=yes".into()];
+            for f in local {
+                args.extend(["-L".into(), format!("127.0.0.1:{}:127.0.0.1:{}", f.here, f.there)]);
+            }
+            for f in remote {
+                args.extend(["-R".into(), format!("127.0.0.1:{}:127.0.0.1:{}", f.there, f.here)]);
+            }
+            args
+        };
+        let mut args = args_of(&local, &remote);
         let probe: Vec<u16> = local.iter().map(|f| f.here).collect();
         let (host, t_up, t_stop, t_child) = (host.to_string(), up.clone(), stop.clone(), child.clone());
         std::thread::spawn(move || {
             let mut failures = 0usize;
+            let mut first = true;
             while !t_stop.load(Ordering::SeqCst) {
                 let started = std::time::Instant::now();
+                if !first {
+                    if let Some((l, r)) = refresh.as_ref().and_then(|f| f()) {
+                        args = args_of(&l, &r);
+                    }
+                }
+                first = false;
                 let spawned = command_with(&args, &host).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn();
                 if let Ok(c) = spawned {
                     *t_child.lock().unwrap() = Some(c);
@@ -355,10 +371,13 @@ fn upload(host: &str, file: &Path, remote_dir: &str, name: &str) -> Result<(), S
 
 /// What this build sends to hosts: the bundle (scripts/remote/bundle.mjs) and its version, and
 /// where Node is kept here for a host that can't download it.
+#[derive(Clone)]
 pub struct Install {
     tgz: PathBuf,
     version: String,
     cache: PathBuf,
+    /// The app's data folder, where the server reads which tunnel reaches which host (lib/server/hosts.ts).
+    vault: PathBuf,
 }
 
 impl Install {
@@ -369,14 +388,15 @@ impl Install {
         } else {
             app.path().app_data_dir().map_err(|e| e.to_string())?.join("server").join("remote")
         };
-        Install::from(&dir, app.path().app_cache_dir().map_err(|e| e.to_string())?.join("ssh"))
+        let vault = app.path().app_data_dir().map_err(|e| e.to_string())?;
+        Install::from(&dir, app.path().app_cache_dir().map_err(|e| e.to_string())?.join("ssh"), vault)
     }
 
-    fn from(dir: &Path, cache: PathBuf) -> Result<Install, String> {
+    fn from(dir: &Path, cache: PathBuf, vault: PathBuf) -> Result<Install, String> {
         let version = std::fs::read_to_string(dir.join("VERSION")).map_err(|_| {
             format!("Blueprint's server for SSH hosts isn't built. Run `node scripts/remote/bundle.mjs` in the app folder ({}).", dir.display())
         })?;
-        Ok(Install { tgz: dir.join("blueprintd.gz"), version: version.trim().to_string(), cache })
+        Ok(Install { tgz: dir.join("blueprintd.gz"), version: version.trim().to_string(), cache, vault })
     }
 }
 
@@ -398,7 +418,7 @@ fn node_tarball(dir: &Path, arch: &str) -> Result<PathBuf, String> {
 }
 
 #[derive(serde::Deserialize, Clone, Debug)]
-struct DaemonState {
+pub struct DaemonState {
     token: String,
     pty: u16,
     web: u16,
@@ -410,7 +430,7 @@ fn start_daemon(install: &Install, host: &str) -> Result<DaemonState, String> {
     let (tgz, version) = (&install.tgz, &install.version);
     let mut sent = (false, false);
     loop {
-        let out = run(host, &start_script(&version))?;
+        let out = run(host, &start_script(version))?;
         let line = out.lines().rev().find(|l| l.starts_with("STATE ") || l.starts_with("NEED ") || l.starts_with("FAIL ")).unwrap_or("").to_string();
         if let Some(json) = line.strip_prefix("STATE ") {
             return serde_json::from_str(json).map_err(|e| format!("blueprintd's state: {e}"));
@@ -437,9 +457,10 @@ fn start_daemon(install: &Install, host: &str) -> Result<DaemonState, String> {
 /// ports stay the same across reconnects, so what the page and the tabs hold keeps working.
 pub struct Remote {
     pub host: String,
-    pub token: String,
     pub web: u16,
     pub pty: u16,
+    /// blueprintd as last started: its token and ports there change when it starts again.
+    state: std::sync::Arc<std::sync::Mutex<DaemonState>>,
     tunnel: Tunnel,
     calls: std::sync::Mutex<Option<std::net::TcpStream>>,
     seq: std::sync::atomic::AtomicU64,
@@ -456,25 +477,60 @@ pub fn connect(install: &Install, host: &str) -> Result<std::sync::Arc<Remote>, 
     }
     let state = start_daemon(install, host)?;
     let mcp_here = crate::mcp::port().ok_or("Blueprint's preview tools haven't started.")?;
-    connect_with(host, state, mcp_here)
+    connect_with(Some(install.clone()), host, state, mcp_here)
 }
 
-fn connect_with(host: &str, state: DaemonState, mcp_here: u16) -> Result<std::sync::Arc<Remote>, String> {
+/// Where this app's server finds the host's tunnel and token (lib/server/hosts.ts's hosts.json).
+fn record(vault: &Path, host: &str, web: u16, token: &str) {
+    let file = vault.join("hosts.json");
+    let mut all: serde_json::Map<String, serde_json::Value> = std::fs::read_to_string(&file).ok().and_then(|t| serde_json::from_str(&t).ok()).unwrap_or_default();
+    all.insert(host.to_string(), serde_json::json!({ "web": web, "token": token }));
+    let part = file.with_extension("json.part");
+    let mut open = std::fs::OpenOptions::new();
+    open.write(true).create(true).truncate(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        open.mode(0o600);
+    }
+    let written = std::fs::create_dir_all(vault)
+        .and_then(|()| open.open(&part))
+        .and_then(|mut f| std::io::Write::write_all(&mut f, serde_json::Value::Object(all).to_string().as_bytes()))
+        .and_then(|()| std::fs::rename(&part, &file));
+    if let Err(e) = written {
+        eprintln!("ssh: couldn't record {host}'s tunnel in {}: {e}", file.display());
+    }
+}
+
+fn connect_with(install: Option<Install>, host: &str, state: DaemonState, mcp_here: u16) -> Result<std::sync::Arc<Remote>, String> {
     let (web, pty) = (free_local_port().map_err(|e| e.to_string())?, free_local_port().map_err(|e| e.to_string())?);
-    let tunnel = Tunnel::open(
-        host,
-        &[Forward { here: web, there: state.web }, Forward { here: pty, there: state.pty }],
-        &[Forward { here: mcp_here, there: state.mcp }],
-    );
+    let forwards = move |s: &DaemonState| (vec![Forward { here: web, there: s.web }, Forward { here: pty, there: s.pty }], vec![Forward { here: mcp_here, there: s.mcp }]);
+    let (local, remote) = forwards(&state);
+    if let Some(i) = &install {
+        record(&i.vault, host, web, &state.token);
+    }
+    crate::mcp::forwarded_from(state.mcp);
+    let shared = std::sync::Arc::new(std::sync::Mutex::new(state));
+    let refresh: Option<Refresh> = install.map(|install| {
+        let (host, shared) = (host.to_string(), shared.clone());
+        Box::new(move || {
+            let now = start_daemon(&install, &host).ok()?;
+            record(&install.vault, &host, web, &now.token);
+            crate::mcp::forwarded_from(now.mcp);
+            let f = forwards(&now);
+            *shared.lock().unwrap() = now;
+            Some(f)
+        }) as Refresh
+    });
+    let tunnel = Tunnel::following(host, local, remote, refresh);
     if !tunnel.wait_up(std::time::Duration::from_secs(30)) {
         return Err(format!("The tunnel to {host} didn't come up. Its sshd may not allow port forwarding (AllowTcpForwarding)."));
     }
-    crate::mcp::forwarded_from(state.mcp);
     let r = std::sync::Arc::new(Remote {
         host: host.to_string(),
-        token: state.token,
         web,
         pty,
+        state: shared,
         tunnel,
         calls: std::sync::Mutex::new(None),
         seq: std::sync::atomic::AtomicU64::new(1),
@@ -514,6 +570,10 @@ pub fn read_frame(r: &mut impl std::io::Read) -> std::io::Result<(u8, Vec<u8>)> 
 }
 
 impl Remote {
+    pub fn token(&self) -> String {
+        self.state.lock().unwrap().token.clone()
+    }
+
     pub fn is_up(&self) -> bool {
         self.tunnel.is_up()
     }
@@ -521,7 +581,7 @@ impl Remote {
     /// A new connection to blueprintd's pty port, its first frame sent.
     pub fn open(&self, first: serde_json::Value) -> std::io::Result<std::net::TcpStream> {
         let mut first = first;
-        first["token"] = self.token.clone().into();
+        first["token"] = self.token().into();
         let mut s = std::net::TcpStream::connect_timeout(&([127, 0, 0, 1], self.pty).into(), std::time::Duration::from_secs(5))?;
         s.set_nodelay(true)?;
         write_frame(&mut s, 1, first.to_string().as_bytes())?;
@@ -586,7 +646,16 @@ pub async fn ssh_connect(app: tauri::AppHandle, host: String) -> Result<Connecte
         let r = r.clone();
         tauri::async_runtime::spawn_blocking(move || r.call("hello", serde_json::json!({}))).await.map_err(|e| e.to_string())??
     };
-    Ok(Connected { web: r.web, token: r.token.clone(), home: hello["home"].as_str().unwrap_or("").to_string() })
+    Ok(Connected { web: r.web, token: r.token(), home: hello["home"].as_str().unwrap_or("").to_string() })
+}
+
+/// The folders in `path` on `host`, for choosing a checkout there.
+#[tauri::command]
+pub async fn ssh_dirs(app: tauri::AppHandle, host: String, path: String) -> Result<serde_json::Value, String> {
+    let install = Install::of(&app)?;
+    tauri::async_runtime::spawn_blocking(move || connect(&install, &host)?.call("dirs", serde_json::json!({ "path": path })))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -670,7 +739,7 @@ mod tests {
         });
         let there = 40000 + (std::process::id() % 20000) as u16;
         let local = free_local_port().unwrap();
-        let tunnel = Tunnel::open(&host, &[Forward { here: local, there: sshd }], &[Forward { here: mine, there }]);
+        let tunnel = Tunnel::following(&host, vec![Forward { here: local, there: sshd }], vec![Forward { here: mine, there }], None);
         assert!(tunnel.wait_up(std::time::Duration::from_secs(20)), "never up");
         let mut banner = [0u8; 4];
         std::net::TcpStream::connect(("127.0.0.1", local)).unwrap().read_exact(&mut banner).unwrap();
@@ -692,12 +761,14 @@ mod tests {
     fn blueprintd_installs_starts_and_runs_terminals_in_the_login_env() {
         let host = std::env::var("BLUEPRINT_SSH_TEST_HOST").expect("BLUEPRINT_SSH_TEST_HOST");
         let cache = tempfile::tempdir().unwrap();
-        let install = Install::from(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("remote"), cache.path().to_path_buf()).unwrap();
+        let install = Install::from(&PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("..").join("remote"), cache.path().to_path_buf(), cache.path().join("vault")).unwrap();
         let state = start_daemon(&install, &host).unwrap();
         let again = start_daemon(&install, &host).unwrap();
         assert_eq!(state.token, again.token, "a running blueprintd is used as it is");
         let mcp = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
-        let r = connect_with(&host, state, mcp.local_addr().unwrap().port()).unwrap();
+        let r = connect_with(Some(install.clone()), &host, state, mcp.local_addr().unwrap().port()).unwrap();
+        let recorded = std::fs::read_to_string(cache.path().join("vault").join("hosts.json")).unwrap();
+        assert!(recorded.contains(&r.token()), "{recorded}");
         let hello = r.call("hello", serde_json::json!({})).unwrap();
         assert_eq!(hello["version"].as_str(), Some(install.version.as_str()));
         let ran = r.call("run", serde_json::json!({ "script": "echo $CLAUDE_CODE_USE_BEDROCK" })).unwrap();
@@ -721,6 +792,14 @@ mod tests {
         assert!(text.contains("bedrock=1 tab=7"), "{text}");
         assert!(text.contains("33 101"), "{text}");
         assert_eq!(exit, Some(0));
+        let before = r.token();
+        run(&host, r#"kill $(sed -n 's/.*"pid":\([0-9]*\).*/\1/p' ~/.blueprint-remote/run/state.json)"#).unwrap();
+        std::thread::sleep(std::time::Duration::from_secs(1));
+        r.tunnel.restart();
+        std::thread::sleep(std::time::Duration::from_secs(2));
+        assert!(r.tunnel.wait_up(std::time::Duration::from_secs(60)), "never back after blueprintd started again");
+        assert_ne!(r.token(), before, "a new blueprintd pairs anew");
+        assert_eq!(r.call("hello", serde_json::json!({})).unwrap()["version"].as_str(), Some(install.version.as_str()));
         r.tunnel.close();
     }
 

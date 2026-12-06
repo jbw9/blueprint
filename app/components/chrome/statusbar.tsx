@@ -8,6 +8,7 @@ import { openPalette } from "@/components/chrome/palette";
 import { openProjects, remakeBlueprint } from "@/components/projects/projects";
 import { Menu, type MenuItem } from "@/components/ui/menu";
 import { projectAction } from "@/lib/client/api";
+import { apiFetch, currentHost } from "@/lib/client/api-fetch";
 import { claudePath } from "@/lib/client/claude";
 import { UNFOLLOWED, claudeMidTurnIn, followTurn } from "@/lib/agent/turns";
 import type { Node } from "@/lib/blueprint/schema";
@@ -161,7 +162,7 @@ function useProject(id: string, local: boolean): [ProjectState | null, () => voi
     if (!local) return;
     let live = true;
     const read = () =>
-      fetch(`/api/projects?id=${encodeURIComponent(id)}`)
+      apiFetch(`/api/projects?id=${encodeURIComponent(id)}`)
         .then((r) => r.json())
         .then((p: ProjectState | null) => {
           if (!live) return;
@@ -191,7 +192,7 @@ function BlueprintMenu({ id, commit, p, onChanged }: { id: string; commit?: stri
   const run = async (body: () => Promise<Record<string, unknown>>) => {
     setError(null);
     try {
-      await projectAction(await body());
+      await projectAction(await body(), currentHost());
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }

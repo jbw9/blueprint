@@ -1,5 +1,6 @@
 import { hasClaude, pick } from "@/lib/agent/context";
 import { updateBlueprint } from "@/lib/agent/update-blueprint";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 export type Undone =
   | { ok: true; restored: string[] }
@@ -11,7 +12,7 @@ export type Undone =
  * prompt, since its session still remembers making the edits.
  */
 export async function undoTurn(blueprint: string, turn: string): Promise<Undone> {
-  const r = await fetch("/api/undo", {
+  const r = await apiFetch("/api/undo", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ blueprint, turn }),

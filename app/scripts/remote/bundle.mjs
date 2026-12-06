@@ -26,6 +26,8 @@ execFileSync(node, [join(root, "node_modules/next/dist/bin/next"), "build"], {
 });
 cpSync(join(root, dist, "standalone"), stage, { recursive: true, verbatimSymlinks: false, dereference: true });
 cpSync(join(root, dist, "static"), join(stage, dist, "static"), { recursive: true });
+// Tracing keeps only some of the server's own chunks (Turbopack's are loaded by name at run time): all of them go.
+cpSync(join(root, dist, "server"), join(stage, dist, "server"), { recursive: true });
 
 const esbuild = await import("esbuild");
 const bundle = (entry, file, external = []) =>

@@ -10,6 +10,7 @@ import { claudePath } from "@/lib/client/claude";
 import { STATUS } from "@/components/review/commits";
 import { InlineDiff, SplitDiff, type View } from "@/components/review/diff-view";
 import { ago } from "@/components/review/ago";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /* ── the right side ──────────────────────────────────────────── */
 
@@ -173,7 +174,7 @@ function InShort({ blueprint, sha }: { blueprint: string; sha: string }) {
   const [got, setGot] = useState<{ summary?: Summary; error?: string; asking?: boolean } | null>(null);
   useEffect(() => {
     let live = true;
-    fetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&summary=${sha}`)
+    apiFetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&summary=${sha}`)
       .then((r) => r.json())
       .then((j: { summary?: Summary }) => live && setGot({ summary: j.summary }))
       .catch(() => live && setGot({}));
@@ -191,7 +192,7 @@ function InShort({ blueprint, sha }: { blueprint: string; sha: string }) {
       // Thrown past the button, it would stay "reading" for good.
       return setGot({ error: (e as Error).message });
     }
-    const r = await fetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}`, {
+    const r = await apiFetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}`, {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ sha, claude }),

@@ -8,6 +8,7 @@ import type { Node } from "@/lib/blueprint/schema";
 import type { Progress } from "@/lib/server/vault";
 import { changedPaths } from "@/lib/blueprint/share";
 import { updateBlueprint } from "@/lib/agent/update-blueprint";
+import { apiFetch, setOpenHost } from "@/lib/client/api-fetch";
 
 /**
  * What the last rewrite of the blueprint changed: the paths of every node it added
@@ -110,6 +111,8 @@ export function BlueprintProvider({
   blueprints: BlueprintEntry[];
   children: React.ReactNode;
 }) {
+  // Set as it renders, before any child asks its server anything about this blueprint.
+  setOpenHost(blueprints.find((b) => b.id === name)?.host);
   const [live, setLive] = useState<Live>(() => ({ prop: file, blueprint: buildBlueprint(file, name), fresh: NONE, progress, code: file.LIVE }));
   // A new render from the server — a refresh, or another blueprint — is taken the
   // same way a poll is; another blueprint starts over.
@@ -140,7 +143,7 @@ export function BlueprintProvider({
     const tick = () => {
       if (busy || document.hidden) return;
       busy = true;
-      fetch(`/api/blueprint?id=${encodeURIComponent(name)}&since=${encodeURIComponent(since.current ?? "")}`)
+      apiFetch(`/api/blueprint?id=${encodeURIComponent(name)}&since=${encodeURIComponent(since.current ?? "")}`)
         .then((r) => r.json())
         .then((r: { version?: string; file?: BlueprintFile; progress?: Progress | null } | null) => {
           const was = diskOf(since.current)?.split(":");

@@ -9,6 +9,7 @@ import { ago } from "@/components/review/ago";
 import { Avatar } from "@/components/review/commit-detail";
 import { TINT } from "@/components/review/diff";
 import type { CloseReason, FullIssue, Issue, IssueState } from "@/lib/server/issues";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * The Issues tab of the commits panel (components/review/diff-panel.tsx): the
@@ -41,7 +42,7 @@ export function IssuesTab({ blueprint, onGiven }: { blueprint: string; onGiven: 
     let live = true;
     for (const st of ["open", "closed"] as const) {
       const got = (l: { issues?: Issue[]; why?: string }) => live && setLists((all) => ({ ...all, [st]: l }));
-      fetch(`/api/issues?blueprint=${encodeURIComponent(blueprint)}&state=${st}`)
+      apiFetch(`/api/issues?blueprint=${encodeURIComponent(blueprint)}&state=${st}`)
         .then((r) => r.json())
         .then((j: { issues?: Issue[]; why?: string; error?: string }) => got({ issues: j.issues, why: j.why ?? j.error }))
         .catch(() => got({ why: "Could not reach the app's server." }));
@@ -65,7 +66,7 @@ export function IssuesTab({ blueprint, onGiven }: { blueprint: string; onGiven: 
   useEffect(() => {
     if (at === null || full[at]) return;
     let live = true;
-    fetch(`/api/issues?blueprint=${encodeURIComponent(blueprint)}&n=${at}`)
+    apiFetch(`/api/issues?blueprint=${encodeURIComponent(blueprint)}&n=${at}`)
       .then((r) => r.json())
       .then((j: FullIssue & { error?: string }) => live && setFull((f) => ({ ...f, [at]: j.error ? { error: j.error } : j })))
       .catch(() => live && setFull((f) => ({ ...f, [at]: { error: "Could not reach the app's server." } })));
@@ -89,7 +90,7 @@ export function IssuesTab({ blueprint, onGiven }: { blueprint: string; onGiven: 
   /** Closes `n` with a reason, or opens it again; it leaves this list, and both lists are read again. */
   async function move(n: number, to: CloseReason | "reopen") {
     setClosing({ n, busy: true });
-    const r = await fetch("/api/issues", {
+    const r = await apiFetch("/api/issues", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify(to === "reopen" ? { blueprint, n, reopen: true } : { blueprint, n, reason: to }),
@@ -352,7 +353,7 @@ function CommentBox({ blueprint, n, onPosted }: { blueprint: string; n: number; 
     if (!text.trim() || sending) return;
     setSending(true);
     setError(null);
-    const r = await fetch("/api/issues", {
+    const r = await apiFetch("/api/issues", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ blueprint, n, comment: text }),

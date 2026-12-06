@@ -155,6 +155,7 @@ pub fn run() {
             ssh::ssh_test,
             ssh::ssh_connect,
             ssh::ssh_status,
+            ssh::ssh_dirs,
             update::update_restart,
         ])
         .build(tauri::generate_context!())

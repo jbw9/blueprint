@@ -18,6 +18,7 @@ import type { PartDiff, Verdict } from "@/lib/server/diff";
 import { fileLines, parsePlan, pieces, planChoices, type Choice, type FileLine } from "@/lib/agent/plan";
 import { cn, sleep } from "@/lib/client/utils";
 import type { Status } from "@/lib/client/open-projects";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * A plan Claude wrote in plan mode, as a short design doc in a tab of its own
@@ -343,7 +344,7 @@ function OnTheBlueprint({ text, since, done }: { text: string; since?: number; d
   useEffect(() => {
     if (!blueprint || !done || since === undefined) return;
     let live = true;
-    fetch(`/api/diff?blueprint=${encodeURIComponent(blueprint.name)}&turns=1`)
+    apiFetch(`/api/diff?blueprint=${encodeURIComponent(blueprint.name)}&turns=1`)
       .then((r) => r.json())
       .then((j: { turns?: { at: string; sections?: { id: string; title: string }[] }[] }) => {
         if (!live) return;

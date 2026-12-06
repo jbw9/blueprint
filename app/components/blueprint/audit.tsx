@@ -9,6 +9,7 @@ import { PanelClose, PanelHead } from "@/components/ui/panel";
 import { Ident, Prose, StateChip } from "@/components/ui/state";
 import type { Node } from "@/lib/blueprint/schema";
 import { cn } from "@/lib/client/utils";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 const OPEN = "blueprint:audit";
 /** Show how sure the blueprint on screen is (`id` is its name). */
@@ -47,7 +48,7 @@ export function AuditDialog() {
   useEffect(() => {
     if (!id || !wantLog) return;
     let live = true;
-    fetch(`/api/projects?audit=${encodeURIComponent(id)}`)
+    apiFetch(`/api/projects?audit=${encodeURIComponent(id)}`)
       .then((r) => (r.ok ? r.json() : { markdown: null }))
       .then((d: { markdown: string | null }) => live && setText(d.markdown))
       .catch(() => live && setText(null));
@@ -59,7 +60,7 @@ export function AuditDialog() {
   useEffect(() => {
     if (!id || !local) return;
     let live = true;
-    fetch(`/api/files?blueprint=${encodeURIComponent(id)}&behind=1`)
+    apiFetch(`/api/files?blueprint=${encodeURIComponent(id)}&behind=1`)
       .then((r) => (r.ok ? r.json() : null))
       .then((r: { behind: string[] } | null) => live && setBehind(r?.behind ?? []))
       .catch(() => {});

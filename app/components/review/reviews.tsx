@@ -7,6 +7,7 @@ import type { BlueprintDiff } from "@/lib/server/diff";
 import type { Branch, Pull, Review } from "@/lib/server/review";
 import { claudePath } from "@/lib/client/claude";
 import { ago } from "@/components/review/ago";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /* ── reviews ─────────────────────────────────────────────────── */
 
@@ -19,7 +20,7 @@ export function ReviewPicker({ blueprint, value, onPick }: { blueprint: string; 
   const [got, setGot] = useState<{ branches: Branch[]; base: string; pulls?: Pull[]; why?: string; turns: { id: string; prompt: string; at: string }[] } | null>(null);
   useEffect(() => {
     let live = true;
-    const read = (q: string) => fetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&${q}`).then((r) => r.json());
+    const read = (q: string) => apiFetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&${q}`).then((r) => r.json());
     Promise.all([read("branches=1"), read("turns=1")])
       .then(([b, t]) => live && setGot({ branches: b.branches ?? [], base: b.base ?? "", pulls: b.pulls, why: b.why, turns: t.turns ?? [] }))
       .catch(() => {});
@@ -197,7 +198,7 @@ function BlueprintAfter({ blueprint, spec, commit, pr, onMade }: { blueprint: st
     let live = true;
     const t = setTimeout(
       () =>
-        fetch(`/api/review?${q}`)
+        apiFetch(`/api/review?${q}`)
           .then((r) => r.json())
           .then((j) => {
             if (!live) return;
@@ -220,7 +221,7 @@ function BlueprintAfter({ blueprint, spec, commit, pr, onMade }: { blueprint: st
     } catch (e) {
       return setS({ status: "failed", error: (e as Error).message });
     }
-    const j = await fetch("/api/review", {
+    const j = await apiFetch("/api/review", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ blueprint, review: spec, claude }),

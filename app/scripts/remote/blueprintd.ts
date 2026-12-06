@@ -15,7 +15,7 @@ import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFile
 import { createRequire } from "node:module";
 import { createServer, type Server, type Socket } from "node:net";
 import { homedir } from "node:os";
-import { dirname, join } from "node:path";
+import { dirname, join, resolve } from "node:path";
 
 const HERE = dirname(process.argv[1]);
 const RUN = join(HERE, "..", "run");
@@ -179,6 +179,15 @@ const calls: Record<string, (a: Record<string, unknown>) => unknown> = {
     } catch {
       return null;
     }
+  },
+  dirs: ({ path }) => {
+    const at = resolve(homedir(), String(path || "~").replace(/^~(?=$|\/)/, homedir()));
+    const dirs = readdirSync(at, { withFileTypes: true })
+      .filter((d) => d.isDirectory() || (d.isSymbolicLink() && existsSync(join(at, d.name, "."))))
+      .map((d) => d.name)
+      .filter((n) => !n.startsWith("."))
+      .sort((a, b) => a.localeCompare(b));
+    return { path: at, dirs };
   },
   run: ({ script, cwd }) => {
     const out = spawnSync(LOGIN.SHELL || "/bin/sh", ["-c", String(script)], {

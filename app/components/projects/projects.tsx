@@ -1,7 +1,7 @@
 "use client";
 
 import { useRouter } from "next/navigation";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useEffectEvent, useRef, useState } from "react";
 import { DIALOG, INPUT, Overlay, PRIMARY, QUIET } from "@/components/ui/dialog";
 import { useMaybeBlueprint } from "@/components/blueprint/blueprint-context";
 import { Menu, type MenuItem } from "@/components/ui/menu";
@@ -11,6 +11,7 @@ import { cn } from "@/lib/client/utils";
 import { projectAction } from "@/lib/client/api";
 import { claudePath } from "@/lib/client/claude";
 import { isDesktop } from "@/lib/client/platform";
+import { connectHost, sshDirs, sshHosts } from "@/lib/client/hosts";
 
 /**
  * The project list: the reader's own projects, imported from this machine and
@@ -23,7 +24,7 @@ import { isDesktop } from "@/lib/client/platform";
  */
 
 const OPEN = "blueprint:projects";
-type Mode = "open" | "new";
+type Mode = "open" | "new" | "ssh";
 interface Asked {
   mode?: Mode;
   root?: string;
@@ -53,10 +54,13 @@ export async function openFolder() {
 
 export const newProject = () => show({ mode: "new" });
 
+/** Open on SSH Host…: a folder on a host `~/.ssh/config` names (src-tauri/src/ssh.rs). */
+export const openOnHost = () => show({ mode: "ssh" });
+
 /** Asks how much the project's new blueprint should explain, then makes it again. */
 export const remakeBlueprint = (id: string) => show({ remake: id });
 
-type Listed = Project & { hasBlueprint: boolean; at?: string; progress?: Progress };
+type Listed = Project & { hasBlueprint: boolean; at?: string; progress?: Progress; unreachable?: boolean };
 interface List {
   vault: string;
   projects: Listed[];
@@ -70,6 +74,7 @@ export function ProjectsDialog() {
   const [root, setRoot] = useState("");
   const [label, setLabel] = useState("");
   const [url, setUrl] = useState("");
+  const [host, setHost] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   // Confirming an Open Folder or New Project; the list alone when null.
@@ -115,11 +120,13 @@ export function ProjectsDialog() {
   if (!open) return null;
 
   // The project the action returned, or null when it failed.
-  const act = async (body: Record<string, unknown>): Promise<Partial<Project> | null> => {
+  // A project on an SSH host is acted on by that host's server.
+  const hostOf = (id: string) => list?.projects.find((p) => p.id === id)?.host;
+  const act = async (body: Record<string, unknown>, on?: string): Promise<Partial<Project> | null> => {
     setBusy(true);
     setError(null);
     try {
-      const out = await projectAction(body);
+      const out = await projectAction(body, on);
       await refresh();
       return out ?? {};
     } catch (e) {
@@ -132,7 +139,7 @@ export function ProjectsDialog() {
 
   // The name starts as the folder's and follows it, until the reader names it something else.
   const changeRoot = (next: string) => {
-    if (mode === "open") setLabel((l) => (!l.trim() || l === folderName(root) ? folderName(next) : l));
+    if (mode === "open" || mode === "ssh") setLabel((l) => (!l.trim() || l === folderName(root) ? folderName(next) : l));
     setRoot(next);
   };
 
@@ -152,7 +159,9 @@ export function ProjectsDialog() {
       const clone = mode === "new" && Boolean(url.trim());
       const claude = (mode === "new" && !clone) || paused ? undefined : await claudePath();
       const body =
-        mode === "open"
+        mode === "ssh"
+          ? { action: "import", host, root: root.trim(), name: label.trim(), explain, paused }
+          : mode === "open"
           ? { action: "import", root: root.trim(), name: label.trim(), claude, explain, paused }
           : clone
             ? { action: "clone", url: url.trim(), root: root.trim(), name: label.trim(), claude, explain, paused }
@@ -162,6 +171,7 @@ export function ProjectsDialog() {
         setRoot("");
         setLabel("");
         setUrl("");
+        setHost("");
         setMode(null);
         // A blueprint being made opens to watch it build (D69); one without a blueprint opens for its tabs.
         if (made.id) openBlueprint(made.id);
@@ -175,7 +185,9 @@ export function ProjectsDialog() {
   // depth is only brought up to its code (lib/server/vault.ts, generate).
   const regenerate = async (id: string, explain?: Explain, full?: boolean) => {
     try {
-      if (await act({ action: "regenerate", id, claude: await claudePath(), explain, ...(full ? { full: true } : {}) })) openBlueprint(id);
+      const on = hostOf(id);
+      const claude = on ? undefined : await claudePath();
+      if (await act({ action: "regenerate", id, claude, explain, ...(full ? { full: true } : {}) }, on)) openBlueprint(id);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
     }
@@ -184,7 +196,10 @@ export function ProjectsDialog() {
   // Deleting the open project goes to the blank page (components/chrome/welcome.tsx)
   // rather than quietly opening some other project.
   const remove = async (id: string) => {
-    if (!(await act({ action: "remove", id }))) return;
+    const on = hostOf(id);
+    if (!(await act({ action: "remove", id }, on))) return;
+    // The host forgot it; this computer's list forgets it too.
+    if (on && !(await act({ action: "unlink", id }))) return;
     if (id === current) router.push("/?none");
     else router.refresh();
   };
@@ -219,6 +234,8 @@ export function ProjectsDialog() {
         {mode ? (
           <StartProject
             mode={mode}
+            host={host}
+            setHost={setHost}
             root={root}
             setRoot={changeRoot}
             label={label}
@@ -234,6 +251,7 @@ export function ProjectsDialog() {
               setRoot("");
               setLabel("");
               setUrl("");
+              setHost("");
               setError(null);
             }}
           />
@@ -244,6 +262,11 @@ export function ProjectsDialog() {
               <button type="button" onClick={newProject} className={QUIET}>
                 New Project…
               </button>
+              {isDesktop() ? (
+                <button type="button" onClick={openOnHost} className={QUIET}>
+                  Open on SSH Host…
+                </button>
+              ) : null}
               <button type="button" onClick={() => void openFolder()} className={PRIMARY}>
                 Open Folder…
               </button>
@@ -260,7 +283,7 @@ export function ProjectsDialog() {
                       busy={busy}
                       onOpen={(at) => openBlueprint(p.id, at)}
                       onRegenerate={(explain, full) => void regenerate(p.id, explain, full)}
-                      onCancel={() => void act({ action: "cancel", id: p.id })}
+                      onCancel={() => void act({ action: "cancel", id: p.id }, p.host)}
                       onRemove={() => void remove(p.id)}
                     />
                   ))}
@@ -424,8 +447,12 @@ function StartProject({
   onBrowse,
   onStart,
   onCancel,
+  host,
+  setHost,
 }: {
   mode: Mode;
+  host: string;
+  setHost: (v: string) => void;
   root: string;
   setRoot: (v: string) => void;
   label: string;
@@ -439,6 +466,10 @@ function StartProject({
   onCancel: () => void;
 }) {
   const fresh = mode === "new";
+  const ssh = mode === "ssh";
+  // The host's folders, open under the folder's field while the reader picks one.
+  const [browsing, setBrowsing] = useState(false);
+  const [reached, setReached] = useState<string | null>(null);
   const clone = fresh && Boolean(url.trim());
   const known = Boolean(cloneUrl(url));
   // A new empty folder has nothing to make a blueprint of yet: it gets one from Projects once it has code.
@@ -447,7 +478,7 @@ function StartProject({
   const [understand, setUnderstand] = useState(2);
   const explain = UNDERSTAND[understand].explain;
   const name = label.trim() || (clone ? repoName(url) : fresh ? "" : folderName(root));
-  const ready = Boolean(root.trim()) && (clone ? known && Boolean(name) : !fresh || Boolean(label.trim()));
+  const ready = Boolean(root.trim()) && (!ssh || reached === host) && (clone ? known && Boolean(name) : !fresh || Boolean(label.trim()));
 
   return (
     <form
@@ -466,7 +497,7 @@ function StartProject({
         >
           ←
         </button>
-        <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{fresh ? "New Project" : "Open Folder"}</h2>
+        <h2 className="text-[15px] font-semibold tracking-[-0.01em] text-ink">{fresh ? "New Project" : ssh ? "Open on SSH Host" : "Open Folder"}</h2>
       </header>
 
       <div className="flex min-h-0 flex-col gap-5 overflow-y-auto px-5 py-5">
@@ -490,23 +521,49 @@ function StartProject({
           </label>
         ) : null}
 
+        {ssh ? (
+          <HostPicker
+            host={host}
+            onHost={(h) => {
+              setHost(h);
+              setReached(null);
+              setBrowsing(false);
+            }}
+            onReached={(home) => {
+              setReached(host);
+              if (!root.trim()) setRoot(home);
+              setBrowsing(true);
+            }}
+          />
+        ) : null}
+
         <label className="block">
           <span className={LABEL}>{fresh ? "Location" : "Folder"}</span>
           <div className="flex gap-2">
             <input
-              autoFocus={!root && !fresh}
+              autoFocus={!root && !fresh && !ssh}
               value={root}
               onChange={(e) => setRoot(e.target.value)}
               placeholder={fresh ? "~/code" : "~/code/my-app"}
               spellCheck={false}
               className={INPUT}
             />
-            {onBrowse ? (
+            {ssh ? (
+              <button
+                type="button"
+                disabled={reached !== host}
+                onClick={() => setBrowsing((b) => !b)}
+                className={cn(QUIET, "h-auto self-stretch border border-border-strong")}
+              >
+                {browsing ? "Done" : "Browse…"}
+              </button>
+            ) : onBrowse ? (
               <button type="button" onClick={onBrowse} className={cn(QUIET, "h-auto self-stretch border border-border-strong")}>
                 {root ? "Change…" : "Browse…"}
               </button>
             ) : null}
           </div>
+          {ssh && browsing && reached === host ? <HostFolders host={host} path={root} onPath={setRoot} /> : null}
         </label>
 
         <label className="block">
@@ -732,8 +789,8 @@ function ProjectRow({
             <span className="truncate text-[13.5px] font-medium text-ink">{p.name}</span>
             {current ? <span className="shrink-0 rounded bg-accent-surface px-1.5 text-[10.5px] font-medium text-accent">Open</span> : null}
           </span>
-          <span className="max-w-full truncate font-mono text-[11.5px] text-faint" title={p.root}>
-            {tilde(p.root, home)}
+          <span className="max-w-full truncate font-mono text-[11.5px] text-faint" title={p.host ? `${p.host}:${p.root}` : p.root}>
+            {p.host ? `${p.host}:${p.root}` : tilde(p.root, home)}
           </span>
         </button>
         <span className={cn("shrink-0 text-[12px]", s.tone)} title={s.title}>
@@ -820,3 +877,98 @@ function ProjectRow({
     </li>
   );
 }
+
+/** The hosts `~/.ssh/config` names; choosing one connects to it, setting Blueprint up there the first time. */
+function HostPicker({ host, onHost, onReached }: { host: string; onHost: (h: string) => void; onReached: (home: string) => void }) {
+  const [hosts, setHosts] = useState<string[] | null>(null);
+  const [state, setState] = useState<{ host: string; error?: string; done?: boolean } | null>(null);
+  useEffect(() => {
+    void sshHosts().then(setHosts, () => setHosts([]));
+  }, []);
+  const reached = useEffectEvent((home: string) => onReached(home));
+  useEffect(() => {
+    if (!host) return;
+    let live = true;
+    connectHost(host).then(
+      (c) => {
+        if (!live) return;
+        setState({ host, done: true });
+        reached(c.home);
+      },
+      (e) => live && setState({ host, error: e instanceof Error ? e.message : String(e) }),
+    );
+    return () => {
+      live = false;
+    };
+  }, [host]);
+  const now = state?.host === host ? state : null;
+  return (
+    <label className="block">
+      <span className={LABEL}>Host</span>
+      <select autoFocus value={host} onChange={(e) => onHost(e.target.value)} className={INPUT}>
+        <option value="" disabled>
+          {hosts === null ? "Reading ~/.ssh/config…" : hosts.length ? "Choose a host" : "No hosts in ~/.ssh/config"}
+        </option>
+        {(hosts ?? []).map((h) => (
+          <option key={h} value={h}>
+            {h}
+          </option>
+        ))}
+      </select>
+      <span className={cn("mt-1.5 block text-[11.5px]", now?.error ? "text-clay-ink" : "text-faint")}>
+        {!host
+          ? "Blueprint connects with your ssh and its config, and runs the host's own Claude Code there."
+          : now?.error
+            ? now.error
+            : now?.done
+              ? `Connected to ${host}.`
+              : `Connecting to ${host}… The first time, Blueprint sets itself up there, which takes a minute.`}
+      </span>
+    </label>
+  );
+}
+
+/** One folder on a host at a time: its parent, and the folders in it. */
+function HostFolders({ host, path, onPath }: { host: string; path: string; onPath: (p: string) => void }) {
+  const [at, setAt] = useState<{ path: string; dirs: string[] } | null>(null);
+  const [error, setError] = useState<string | null>(null);
+  useEffect(() => {
+    let live = true;
+    const t = setTimeout(() => {
+      sshDirs(host, path || "~").then(
+        (r) => {
+          if (!live) return;
+          setAt(r);
+          setError(null);
+        },
+        (e) => live && setError(e instanceof Error ? e.message : String(e)),
+      );
+    }, 150);
+    return () => {
+      live = false;
+      clearTimeout(t);
+    };
+  }, [host, path]);
+  const parent = at && at.path !== "/" ? at.path.replace(/\/[^/]+\/?$/, "") || "/" : null;
+  const into = (name: string) => onPath(`${at!.path.replace(/\/$/, "")}/${name}`);
+  return (
+    <div className="mt-2 max-h-56 overflow-y-auto rounded-md border border-border-gray bg-surface py-1">
+      {error ? <p className="px-3 py-2 text-[12px] text-clay-ink">{error}</p> : null}
+      {!at && !error ? <p className="px-3 py-2 text-[12px] text-faint">Reading folders…</p> : null}
+      {parent ? (
+        <button type="button" onClick={() => onPath(parent)} className={FOLDER}>
+          ..
+        </button>
+      ) : null}
+      {at?.dirs.map((d) => (
+        <button key={d} type="button" onClick={() => into(d)} className={FOLDER}>
+          {d}/
+        </button>
+      ))}
+      {at && !at.dirs.length ? <p className="px-3 py-2 text-[12px] text-faint">No folders in here.</p> : null}
+    </div>
+  );
+}
+
+const FOLDER =
+  "block w-full cursor-pointer truncate px-3 py-1 text-left font-mono text-[12px] text-on-surface-variant hover:bg-surface-container hover:text-ink focus-visible:outline-2 focus-visible:-outline-offset-2 focus-visible:outline-accent";

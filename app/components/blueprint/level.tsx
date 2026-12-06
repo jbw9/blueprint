@@ -21,6 +21,7 @@ import { citations, neighbours, nodesAt, symbolsOf } from "@/lib/blueprint/cover
 import { useFiles } from "@/components/blueprint/files";
 import { useDesktop } from "@/lib/client/platform";
 import { projectAction } from "@/lib/client/api";
+import { currentHost } from "@/lib/client/api-fetch";
 import { authored, nearBottom, setNote, siblingEdges } from "@/components/blueprint/nodes";
 import { Header } from "@/components/blueprint/header";
 import { BLOCK_NOUN, Caption, Grid, List, Note, Reach, Steps } from "@/components/blueprint/layouts";
@@ -220,7 +221,7 @@ export function Level({
   const queued = section && blueprint.progress?.stage === "deepen" ? blueprint.progress.roots.find((r) => r.id === section) : undefined;
   const deepening = queued?.status === "queued" || queued?.status === "drafting" ? queued.status : undefined;
   useEffect(() => {
-    if (deepening === "queued" && section) void projectAction({ action: "focus", id: blueprint.name, section }).catch(() => {});
+    if (deepening === "queued" && section) void projectAction({ action: "focus", id: blueprint.name, section }, currentHost()).catch(() => {});
   }, [deepening, section, blueprint.name]);
   // A project opened without a blueprint, and no run making one (lib/server/blueprints.ts, noBlueprint).
   const noBlueprint = top && !STATIC_BLUEPRINT && !blueprint.progress && !node.children?.length && !blocks.length;

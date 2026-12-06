@@ -7,6 +7,7 @@ import type { BlockDiff, Commit, FileChange, BlueprintDiff, PartDiff, RowDiff, V
 import { hunksOf, type HunkLines } from "@/lib/client/hunks";
 import { TOKEN_COLOR, highlight, langOf } from "@/lib/client/highlight";
 import { cn } from "@/lib/client/utils";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * Diff mode: the same level, saying what a commit did to it.
@@ -150,7 +151,7 @@ const done = new Map<string, Answer>();
 function ask(q: string, keep: boolean): Promise<Answer> {
   const had = kept.get(q);
   if (had) return had;
-  const p: Promise<Answer> = fetch(`/api/diff?${q}`)
+  const p: Promise<Answer> = apiFetch(`/api/diff?${q}`)
     .then((r) => r.json())
     .then((j) => (j.error ? { q, error: j.error as string } : { q, diff: j as BlueprintDiff }))
     .catch(() => ({ q, error: "Could not read the checkout." }));
@@ -172,7 +173,7 @@ function DiffProvider({ blueprint, on, onOff, children }: { blueprint: string; o
   const [repo, setRepo] = useState<{ blueprint: string; git: boolean; github: boolean } | null>(null);
   useEffect(() => {
     let live = true;
-    fetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&repo=1`)
+    apiFetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&repo=1`)
       .then((r) => r.json())
       .then((j: { git?: boolean; github?: boolean }) => live && setRepo({ blueprint, git: !!j.git, github: !!j.github }))
       .catch(() => {});
@@ -225,7 +226,7 @@ function DiffProvider({ blueprint, on, onOff, children }: { blueprint: string; o
   useEffect(() => {
     if (!on) return;
     let live = true;
-    fetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&commits=1`)
+    apiFetch(`/api/diff?blueprint=${encodeURIComponent(blueprint)}&commits=1`)
       .then((r) => r.json())
       .then((j) => live && setCommits(j.commits ?? []))
       .catch(() => {})

@@ -22,6 +22,8 @@ export interface BlueprintEntry {
   local: boolean;
   /** The checkout, which a workspace tab names as its `cwd`; absent for a static export. */
   root?: string;
+  /** The SSH host the checkout is on (Project.host); absent for this computer's. */
+  host?: string;
 }
 
 /**
@@ -45,7 +47,7 @@ const runFile = (id: string) => join(projectDir(id), "progress.json");
 // A project without a blueprint, by choice or because it has no code yet, still
 // opens for its tabs, over an empty blueprint.
 const noBlueprint = (p: Project) => p.paused || p.blueprint.status === "empty";
-const openable = (p: Project) => Boolean(blueprintFileOf(p.id)) || p.blueprint.status === "generating" || noBlueprint(p) || existsSync(runFile(p.id));
+const openable = (p: Project) => !p.host && (Boolean(blueprintFileOf(p.id)) || p.blueprint.status === "generating" || noBlueprint(p) || existsSync(runFile(p.id)));
 
 /**
  * How far the run making this blueprint has got, while there is one to show: the
@@ -61,9 +63,9 @@ function progressFor(p: Project): Progress | undefined {
 export function listBlueprints(): BlueprintEntry[] {
   const opened = (p: Project) => Date.parse(p.openedAt ?? p.addedAt);
   return listProjects()
-    .filter(openable)
+    .filter((p) => p.host || openable(p))
     .sort((a, b) => opened(b) - opened(a))
-    .map((p) => ({ id: p.id, label: p.name, local: true, root: p.root }));
+    .map((p) => ({ id: p.id, label: p.name, local: true, root: p.root, ...(p.host ? { host: p.host } : {}) }));
 }
 
 /**

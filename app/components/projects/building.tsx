@@ -8,7 +8,7 @@ import { useBlueprint } from "@/components/blueprint/blueprint-context";
 import type { Progress } from "@/lib/server/vault";
 import { claudePath } from "@/lib/client/claude";
 import { projectAction } from "@/lib/client/api";
-
+import { currentHost } from "@/lib/client/api-fetch";
 /*
  * A blueprint being made, shown as it is made (D69): the files being read, then a
  * box per part the code was divided into, each filling in as its author hands
@@ -345,7 +345,7 @@ export function NoBlueprint({ id }: { id: string }) {
     setError(null);
     try {
       // Too big for the credit left: no run comes, the reader is asked instead (credit-short.tsx).
-      if ((await projectAction({ action: "regenerate", id, claude: await claudePath() }))?.short) setStarting(false);
+      if ((await projectAction({ action: "regenerate", id, claude: await claudePath() }, currentHost()))?.short) setStarting(false);
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
       setStarting(false);

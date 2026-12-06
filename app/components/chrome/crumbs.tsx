@@ -7,6 +7,7 @@ import type { Node, Origin } from "@/lib/blueprint/schema";
 import type { BlueprintEntry } from "@/lib/server/blueprints";
 import { cn } from "@/lib/client/utils";
 import { useDesktop } from "@/lib/client/platform";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * Where you are, and the way back — one line across the top of the page.
@@ -71,7 +72,7 @@ export function useMayBeStale(origin?: Origin): boolean {
   useEffect(() => {
     if (!origin) return;
     let live = true;
-    fetch(`/api/diff?blueprint=${encodeURIComponent(name)}&turns=1`)
+    apiFetch(`/api/diff?blueprint=${encodeURIComponent(name)}&turns=1`)
       .then((r) => r.json())
       .then((j: { turns?: Redone }) => live && setTurns(j.turns ?? []))
       .catch(() => {});

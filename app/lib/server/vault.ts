@@ -55,6 +55,11 @@ export interface Project {
   name: string;
   /** Absolute path of the checkout. Terminals open here; the blueprint's code is read from here. */
   root: string;
+  /**
+   * The SSH host the checkout is on, as `~/.ssh/config` names it (lib/server/hosts.ts). Such a
+   * project is the host's: its blueprint, runs and code are there, and this entry only lists it.
+   */
+  host?: string;
   addedAt: string;
   /** Last time its blueprint was opened, for ordering the list. */
   openedAt?: string;
@@ -316,17 +321,39 @@ function freeId(name: string, taken: Set<string>) {
 
 export class ImportError extends Error {}
 
+/** An id no project here has yet, for one about to be imported on an SSH host under the same. */
+export const unusedId = (name: string) => freeId(name, new Set(readVault().projects.map((p) => p.id)));
+
+/** Lists a project imported on SSH host `host`, under the id it has there. */
+export function linkProject(host: string, remote: Project): Project {
+  const v = readVault();
+  if (v.projects.some((p) => p.id === remote.id)) throw new ImportError(`A project here is already called "${remote.id}".`);
+  const project: Project = { id: remote.id, name: remote.name, root: remote.root, host, addedAt: remote.addedAt, blueprint: remote.blueprint };
+  v.projects.push(project);
+  writeVault(v);
+  return project;
+}
+
+/** Forgets a project of an SSH host here; the host keeps its own. */
+export function unlinkProject(id: string) {
+  const v = readVault();
+  v.projects = v.projects.filter((p) => !(p.id === id && p.host));
+  writeVault(v);
+}
+
 /** Register a checkout and start making its blueprint. */
 export type Explain = NonNullable<Run["explain"]>;
 
-export function importProject(rootIn: string, nameIn: string | undefined, claude?: string, explain?: Explain, paused?: boolean): Project {
+export function importProject(rootIn: string, nameIn: string | undefined, claude?: string, explain?: Explain, paused?: boolean, wantedId?: string): Project {
   const root = resolve(rootIn.replace(/^~(?=$|[\\/])/, homedir()));
   if (!existsSync(root) || !statSync(root).isDirectory()) throw new ImportError("That is not a directory.");
   const v = readVault();
   const same = v.projects.find((p) => p.root === root);
   if (same) throw new ImportError(`Already imported as "${same.name}".`);
   const name = nameIn?.trim() || basename(root);
-  const id = freeId(name, new Set(v.projects.map((p) => p.id)));
+  const taken = new Set(v.projects.map((p) => p.id));
+  // The id the app that asked already lists it under (linkProject), so both name it alike.
+  const id = wantedId && slug(wantedId) === wantedId && !taken.has(wantedId) ? wantedId : freeId(name, taken);
   const now = new Date().toISOString();
   const project: Project = {
     id,

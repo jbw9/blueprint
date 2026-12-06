@@ -1,4 +1,5 @@
 import { findClaude } from "@/lib/client/claude";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * A turn of Claude's the blueprint follows (src-tauri/src/claude.rs): its session's
@@ -23,7 +24,7 @@ export interface Turn {
  */
 export async function updateBlueprint(root: string, turn?: Turn, force = false, opened = false): Promise<{ skipped?: boolean } | null> {
   const found = await findClaude();
-  return fetch("/api/projects", {
+  return apiFetch("/api/projects", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify({ action: "update", root, claude: found?.path, turn, force, ...(opened ? { opened: true } : {}) }),

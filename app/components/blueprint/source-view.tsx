@@ -12,6 +12,7 @@ import { CodeEditor } from "@/components/ui/editor";
 import type { RowCtx } from "@/components/blueprint/anatomy";
 import { rowClass } from "@/components/blueprint/anatomy/layout";
 import { FileGlyph } from "@/components/blueprint/anatomy/glyphs";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * The bottom of the blueprint, read from the real repository.
@@ -91,7 +92,7 @@ export function SourceView({
   // Never a keystroke, a blur, a timer or navigation.
   async function save() {
     if (!dirty) return;
-    const res = await fetch("/api/source", {
+    const res = await apiFetch("/api/source", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({

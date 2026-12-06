@@ -8,6 +8,7 @@ import { useBlueprint } from "@/components/blueprint/blueprint-context";
 import { followTurn } from "@/lib/agent/turns";
 import { citations, required, symbolsOf, type Citation, type IndexFile, type BlueprintIndex } from "@/lib/blueprint/coverage";
 import { cn } from "@/lib/client/utils";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * Every file of the checkout, and where the blueprint explains each part of it.
@@ -48,7 +49,7 @@ const asking = new Map<string, { run: unknown; got: Promise<Files | null> }>();
 function ask(name: string, run: unknown) {
   const had = asking.get(name);
   if (had && had.run === run) return had.got;
-  const got = fetch(`/api/files?blueprint=${encodeURIComponent(name)}`)
+  const got = apiFetch(`/api/files?blueprint=${encodeURIComponent(name)}`)
     .then((r) => (r.ok ? (r.json() as Promise<Files>) : null))
     .catch(() => null);
   asking.set(name, { run, got });

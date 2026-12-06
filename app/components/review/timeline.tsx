@@ -10,6 +10,7 @@ import { useBlueprint } from "@/components/blueprint/blueprint-context";
 import { Eyebrow } from "@/components/ui/state";
 import type { Chapter, Story, Timeline as Data, TimelineCommit } from "@/lib/server/history";
 import { claudePath } from "@/lib/client/claude";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /** lib/server/history.ts's ELSEWHERE, the row for files no root owns; that file reads git, so it is never imported here. */
 const ELSEWHERE = "";
@@ -74,7 +75,7 @@ export function TimelineView() {
   useEffect(() => {
     let live = true;
     const read = () =>
-      fetch(`/api/timeline?blueprint=${encodeURIComponent(name)}`)
+      apiFetch(`/api/timeline?blueprint=${encodeURIComponent(name)}`)
         .then((r) => r.json())
         .then((j) => {
           if (!live) return;
@@ -123,7 +124,7 @@ export function TimelineView() {
     posting.current = true;
     setAsked(true);
     const claude = await claudePath().catch(() => undefined);
-    await fetch(`/api/timeline?blueprint=${encodeURIComponent(name)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ claude }) }).catch(() => setAsked(false));
+    await apiFetch(`/api/timeline?blueprint=${encodeURIComponent(name)}`, { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ claude }) }).catch(() => setAsked(false));
     posting.current = false;
   };
 

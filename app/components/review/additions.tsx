@@ -6,6 +6,7 @@ import { PanelClose, PanelHead } from "@/components/ui/panel";
 import { useBlueprint } from "@/components/blueprint/blueprint-context";
 import { cn } from "@/lib/client/utils";
 import type { Entry, Orphan, Version } from "@/lib/server/overlay";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * Everything the reader has added to this blueprint, and every version of it.
@@ -49,7 +50,7 @@ export function HistoryDialog() {
   }, []);
 
   const load = useCallback(() => {
-    fetch(`/api/overlay?blueprint=${encodeURIComponent(blueprint.name)}`)
+    apiFetch(`/api/overlay?blueprint=${encodeURIComponent(blueprint.name)}`)
       .then((r) => (r.ok ? r.json() : null))
       .then((d) => setState(d ? { overlay: d.overlay, history: d.history, orphans: d.orphans } : null))
       .catch(() => setState(null));
@@ -63,7 +64,7 @@ export function HistoryDialog() {
 
   async function post(body: Record<string, unknown>) {
     setBusy(true);
-    const ok = await fetch("/api/overlay", {
+    const ok = await apiFetch("/api/overlay", {
       method: "POST",
       headers: { "content-type": "application/json" },
       body: JSON.stringify({ blueprint: blueprint.name, ...body }),

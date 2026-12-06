@@ -7,6 +7,7 @@
  */
 
 import type { Slice } from "@/lib/server/repo";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /** Set only in a static export: the one blueprint it serves. */
 export const STATIC_BLUEPRINT = process.env.NEXT_PUBLIC_STATIC_BLUEPRINT;
@@ -29,7 +30,7 @@ export async function readSource(
   if (!STATIC_BLUEPRINT) {
     const params = new URLSearchParams({ blueprint: q.blueprint, file: q.file, start: String(q.start), end: String(q.end) });
     if (q.fixture !== undefined) params.set("fixture", q.fixture);
-    const res = await fetch(`/api/source?${params}`, { signal });
+    const res = await apiFetch(`/api/source?${params}`, { signal });
     const body = await res.json();
     return res.ok ? { slice: body as Slice } : { refused: (body.refused as string) ?? "unreadable" };
   }

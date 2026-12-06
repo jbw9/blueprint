@@ -9,6 +9,7 @@ import { useBlueprint } from "@/components/blueprint/blueprint-context";
 import type { Slice, WriteResult } from "@/lib/server/repo";
 import { readSource, SOURCE_URL } from "@/lib/blueprint/source";
 import { openTab } from "@/lib/client/tabs";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * A whole file, to read and edit as in an editor (D74), filling the view in
@@ -86,7 +87,7 @@ export function useRepoFile(file: string) {
 
   async function save() {
     if (!dirty || !slice || slice === "failed" || SOURCE_URL) return;
-    const res = await fetch("/api/source", {
+    const res = await apiFetch("/api/source", {
       method: "POST",
       headers: { "content-type": "application/json" },
       // writeSlice drops one trailing newline from what it is sent; a whole

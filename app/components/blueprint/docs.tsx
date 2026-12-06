@@ -18,6 +18,7 @@ import type { Doc } from "@/lib/server/docs";
 import { cn } from "@/lib/client/utils";
 import { PLUGINS, REHYPE } from "@/lib/client/markdown";
 import { Mermaid, mermaidOf } from "@/components/ui/markdown/mermaid";
+import { apiFetch, apiUrl } from "@/lib/client/api-fetch";
 
 /**
  * The docs reader: a project's Markdown (README, design notes, decision logs)
@@ -64,7 +65,7 @@ export function useDocList(): Doc[] | null {
     if (!lists.has(name))
       lists.set(
         name,
-        fetch(`/api/docs?blueprint=${encodeURIComponent(name)}`)
+        apiFetch(`/api/docs?blueprint=${encodeURIComponent(name)}`)
           .then((r) => r.json())
           .then((r: { docs?: Doc[] }) => r.docs ?? [])
           .catch(() => {
@@ -120,10 +121,10 @@ const Reading = createContext<{ blueprint: string; file: string }>({ blueprint: 
  */
 function imageSrc(at: { blueprint: string; file: string }, src: string | undefined): string | undefined {
   if (!src || STATIC_BLUEPRINT || src.startsWith("data:")) return src;
-  if (/^https?:\/\//i.test(src)) return `/api/image?url=${encodeURIComponent(src)}`;
+  if (/^https?:\/\//i.test(src)) return apiUrl(`/api/image?url=${encodeURIComponent(src)}`);
   if (/^[a-z][a-z0-9+.-]*:/i.test(src)) return undefined;
   const path = resolve(at.file, decodeURIComponent(src.split(/[?#]/)[0]));
-  return path ? `/api/image?blueprint=${encodeURIComponent(at.blueprint)}&file=${encodeURIComponent(path)}` : undefined;
+  return path ? apiUrl(`/api/image?blueprint=${encodeURIComponent(at.blueprint)}&file=${encodeURIComponent(path)}`) : undefined;
 }
 
 /** A `srcset`'s candidates, each URL through imageSrc and its descriptor kept. */

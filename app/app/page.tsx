@@ -17,12 +17,21 @@ import { Titlebar } from "@/components/chrome/titlebar";
 import { ProjectRail } from "@/components/chrome/project-rail";
 import { Workspace } from "@/components/agent/workspace";
 import { NoProject } from "@/components/chrome/welcome";
+import { HostConnecting } from "@/components/chrome/host-connecting";
 import { Palette } from "@/components/chrome/palette";
 import { StatusBar } from "@/components/chrome/statusbar";
 import { ReviewTray } from "@/components/review/review-tray";
 import { listBlueprints, loadDemo, loadBlueprint, remoteOf, rootOf } from "@/lib/server/blueprints";
 import { STATIC_BLUEPRINT } from "@/lib/blueprint/source";
+import type { BlueprintFile } from "@/lib/blueprint/build";
+import { hostFetch } from "@/lib/server/hosts";
 import type { Progress } from "@/lib/server/vault";
+
+async function openOnHost(host: string, id: string) {
+  return hostFetch(host, `/api/open?blueprint=${encodeURIComponent(id)}`)
+    .then((r) => (r.ok ? (r.json() as Promise<{ name: string; version?: string; file: BlueprintFile; progress?: Progress } | null>) : null))
+    .catch(() => null);
+}
 
 // The open level lives in the URL, and `useSearchParams` needs a Suspense
 // boundary to prerender. `?blueprint=` picks which repository's blueprint is read. In the
@@ -47,12 +56,21 @@ export default async function Home({
   const gone = !STATIC_BLUEPRINT && !embed && wanted !== undefined && !listBlueprints().some((m) => m.id === wanted);
   // The landing frames only its own demos (D63), never one of this machine's
   // projects; a static export is a demo or a project.
-  const open = none || gone ? null : embed ? loadDemo(wanted) : (STATIC_BLUEPRINT ? loadDemo(wanted) : null) ?? loadBlueprint(wanted);
+  // A project on an SSH host is the host's: its server reads it, through the tunnel (lib/server/hosts.ts).
+  const host = STATIC_BLUEPRINT || embed || none || gone ? undefined : listBlueprints().find((m) => m.id === wanted)?.host;
+  const open =
+    none || gone
+      ? null
+      : host
+        ? await openOnHost(host, wanted!)
+        : embed
+          ? loadDemo(wanted)
+          : ((STATIC_BLUEPRINT ? loadDemo(wanted) : null) ?? loadBlueprint(wanted));
   if (!open)
     return (
       <div className="flex h-full flex-col">
         <Titlebar bare />
-        <NoProject blueprints={listBlueprints()} />
+        {host ? <HostConnecting host={host} /> : <NoProject blueprints={listBlueprints()} />}
         <SettingsDialog />
         <ProjectsDialog />
         <CreditShortDialog />
@@ -64,11 +82,11 @@ export default async function Home({
   const version = "version" in open ? (open.version as string | undefined) : undefined;
   // A project's blueprint still being made carries how far its run has got (D69).
   const progress = "progress" in open ? (open.progress as Progress | undefined) : undefined;
-  file.RUN.url ??= remoteOf(file.RUN);
   // A published page has no checkout to read, and must not carry this machine's paths.
-  // The desktop app's tabs start in the checkout, so it is named in full.
+  // The desktop app's tabs start in the checkout, so it is named in full. A host's server named it already.
+  if (!host) file.RUN.url ??= remoteOf(file.RUN);
   if (STATIC_BLUEPRINT) delete file.RUN.root;
-  else file.RUN.root = rootOf(file.RUN);
+  else if (!host) file.RUN.root = rootOf(file.RUN);
   return (
     <BlueprintProvider name={name} file={file} version={version} progress={progress} blueprints={STATIC_BLUEPRINT || embed ? [{ id: name, label: name, local: false }] : listBlueprints()}>
       <div className="flex h-full flex-col">

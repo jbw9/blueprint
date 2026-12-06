@@ -38,6 +38,7 @@ import { useDesktop, useMac } from "@/lib/client/platform";
 import { GAP, STATUSBAR, TITLEBAR } from "@/lib/client/layout";
 import { useRailWidth } from "@/lib/client/rail";
 import { InTabSlot, inTabSlot, setMainStrip } from "@/components/chrome/tab-slot";
+import { apiFetch } from "@/lib/client/api-fetch";
 
 /**
  * The workspace: one window, floating over the blueprint's right edge, with a row
@@ -467,7 +468,7 @@ export function Workspace() {
         if (a.name !== undefined) q.set("name", String(a.name));
         if (a.file !== undefined) q.set("file", String(a.file));
         if (a.line !== undefined) q.set("line", String(a.line));
-        const r = (await fetch(`/api/lookup?${q}`).then((x) => x.json())) as { text: string };
+        const r = (await apiFetch(`/api/lookup?${q}`).then((x) => x.json())) as { text: string };
         return reply(true, r.text);
       }
       if (cmd.op === "terminal") return reply(true, terminal(root, tab, cmd.args));

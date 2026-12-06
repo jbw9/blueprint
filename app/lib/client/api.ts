@@ -1,12 +1,16 @@
+import { apiFetch } from "@/lib/client/api-fetch";
 import type { CreditShort } from "@/lib/server/credit";
 
-/** A POST to /api/projects (app/api/projects/route.ts), throwing the error it answers with. */
-export async function projectAction(body: Record<string, unknown>) {
-  const res = await fetch("/api/projects", {
+/**
+ * A POST to /api/projects (app/api/projects/route.ts), throwing the error it answers with. One about
+ * a project on an SSH host goes to that host's server (`host`, lib/client/api-fetch.ts).
+ */
+export async function projectAction(body: Record<string, unknown>, host?: string) {
+  const res = await apiFetch("/api/projects", {
     method: "POST",
     headers: { "content-type": "application/json" },
     body: JSON.stringify(body),
-  });
+  }, host);
   const out = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(out.error ?? "Something went wrong.");
   // The blueprint did not start: too big for the credit left, so the reader chooses (components/projects/credit-short.tsx).
